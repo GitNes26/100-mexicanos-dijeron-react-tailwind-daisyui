@@ -1,42 +1,44 @@
-import { useState, useEffect } from "react";
-import { useNavigate } from "react-router-dom";
+import { useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import { useJuegoContext } from "../contexts/JuegoContext";
+import { roomPath } from "../utils/roomPath";
 import images from "../const/images";
-import icons from "../const/icons";
+import Icons from "../const/icons";
 import Toast from "../utils/Toast";
 import LoadingScreen from "../components/LoadingScreen";
+import VersionSistema from "../components/VersionSistema";
 
 export default function Lobby() {
-   const { wsReady, crearSala, unirseaSala, roomCode, wsError, resetJuego } = useJuegoContext();
+   const { wsReady, crearSala, unirseaSala, roomCode, wsError, adminKey, resumePath } = useJuegoContext();
    const navigate = useNavigate();
    const [codigoInput, setCodigoInput] = useState("");
-   const [modo, setModo] = useState(null); // "crear" | "unirse" | "elegir"
+   const location = useLocation();
+   const [request, setRequest] = useState(null);
+   const modo = request?.locationKey === location.key ? request.mode : null;
+   const setModo = (mode) => setRequest({ mode, locationKey: location.key });
    const [copiedRuta, setCopiedRuta] = useState(null);
 
    const handleCrear = () => {
-      crearSala();
-      setModo("crear");
+      if (crearSala()) setModo("crear");
    };
 
    const handleUnirse = () => {
-      if (codigoInput.length < 4) return;
+      if (codigoInput.length < 4 || !wsReady) return;
       unirseaSala(codigoInput.toUpperCase());
       setModo("unirse");
    };
 
-   const irA = (ruta) => {
-      navigate(`/${ruta}?room=${roomCode}`);
-   };
-
-   const getLink = (ruta) => `${window.location.origin}${window.location.pathname}#/${ruta}?room=${roomCode}`;
+   const pathFor = (ruta) => roomPath(ruta, roomCode, adminKey);
+   const irA = (ruta) => navigate(pathFor(ruta));
+   const getLink = (ruta) => `${window.location.origin}${window.location.pathname}#${pathFor(ruta)}`;
 
    const handleCopyLink = async (ruta) => {
       try {
-         Toast.Success("Link copiado");
          await navigator.clipboard.writeText(getLink(ruta));
+         Toast.Success(ruta === "panel" ? "Enlace privado copiado" : "Enlace copiado");
          setCopiedRuta(ruta);
          setTimeout(() => setCopiedRuta(null), 2000);
-      } catch {}
+      } catch { window.prompt("Copia este enlace", getLink(ruta)); }
    };
 
    const handleWhatsApp = (ruta) => {
@@ -58,7 +60,7 @@ export default function Lobby() {
             style={shareBtnStyle}
             title="Copiar enlace"
          >
-            {copiedRuta === goTo ? <icons.fa.FaCheckCircle className="text-green-400" /> : <icons.fa.FaRegCopy />}
+            {copiedRuta === goTo ? <Icons.fa.FaCheckCircle className="text-green-400" /> : <Icons.fa.FaRegCopy />}
          </button>
          <button
             onClick={() => handleWhatsApp(goTo)}
@@ -90,10 +92,7 @@ export default function Lobby() {
                {/* Botón volver */}
                <button
                   className="transition-all ease-in-out hover:scale-95 active:scale-105"
-                  onClick={() => {
-                     resetJuego();
-                     setModo(null);
-                  }}
+                  onClick={() => setModo(null)}
                   style={btnBack}
                   onMouseEnter={(e) => Object.assign(e.currentTarget.style, { ...btnBack, opacity: 0.8 })}
                   onMouseLeave={(e) => Object.assign(e.currentTarget.style, btnBack)}
@@ -105,6 +104,7 @@ export default function Lobby() {
                   <div style={{ fontSize: 40, marginBottom: 4 }}>🎉</div>
                   <h1 style={{ ...titleFont, fontSize: 32, color: "#FFD700" }}>¡Sala Lista!</h1>
                   <p style={{ color: "rgba(255,255,255,0.6)", marginTop: 6, fontSize: 15 }}>Comparte este código con tus amigos</p>
+                  <VersionSistema className="mt-2 block text-xs text-white/70" />
                </div>
 
                {/* Código de sala */}
@@ -129,7 +129,7 @@ export default function Lobby() {
                         onMouseEnter={(e) => Object.assign(e.currentTarget.style, { color: "#FFD700", background: "rgba(255,215,0,0.1)" })}
                         onMouseLeave={(e) => Object.assign(e.currentTarget.style, { color: "rgba(255,255,255,0.5)", background: "rgba(255,255,255,0.06)" })}
                      >
-                        <icons.fa.FaSyncAlt size={20} className="transition-all ease-in-out rotate-0 active:rotate-[1800deg]" />
+                        <Icons.fa.FaSyncAlt size={20} className="transition-all ease-in-out rotate-0 active:rotate-[1800deg]" />
                      </button>
                   </div>
                </div>
@@ -153,6 +153,7 @@ export default function Lobby() {
                      🎮 Panel de Control <span style={{ opacity: 0.7, fontSize: 13, marginLeft: 6 }}>(Admin)</span>
                   </button>
                   <SharedButtons goTo="panel" />
+                  <p className="text-xs text-center text-amber-200 mt-2">Guarda el enlace privado para retomar el panel en otro dispositivo.</p>
                </div>
 
                {/* Botones secundarios con compartir */}
@@ -197,33 +198,36 @@ export default function Lobby() {
                   <p style={{ color: "rgba(255,255,255,0.6)", marginTop: 6, fontSize: 15 }}>
                      Sala: <span style={{ color: "#FFD700", fontWeight: 900, letterSpacing: "0.25em", fontSize: 20 }}>{roomCode}</span>
                   </p>
+                  <VersionSistema className="mt-2 block text-xs text-white/70" />
                </div>
 
                <div style={divider}>
                   <span style={dividerLabel}>Elige tu pantalla</span>
                </div>
 
-               <div style={{ marginBottom: 10 }}>
-                  <button
-                     style={btnPrimary}
-                     className="w-full"
-                     onClick={() => irA("panel")}
-                     onMouseEnter={(e) =>
-                        Object.assign(e.currentTarget.style, { ...btnPrimary, transform: "translateY(-2px)", boxShadow: "0 8px 32px rgba(255,215,0,0.4)" })
-                     }
-                     onMouseLeave={(e) => Object.assign(e.currentTarget.style, btnPrimary)}
-                  >
-                     🎮 Panel de Control <span style={{ opacity: 0.7, fontSize: 13, marginLeft: 6 }}>(Admin)</span>
-                  </button>
-                  <div style={{ display: "flex", gap: 6, justifyContent: "center", marginTop: 6 }}>
-                     <button onClick={() => handleCopyLink("panel")} style={shareBtnStyle} title="Copiar enlace">
-                        {copiedRuta === "panel" ? "✅" : "📋"}
+               {adminKey && (
+                  <div style={{ marginBottom: 10 }}>
+                     <button
+                        style={btnPrimary}
+                        className="w-full"
+                        onClick={() => irA("panel")}
+                        onMouseEnter={(e) =>
+                           Object.assign(e.currentTarget.style, { ...btnPrimary, transform: "translateY(-2px)", boxShadow: "0 8px 32px rgba(255,215,0,0.4)" })
+                        }
+                        onMouseLeave={(e) => Object.assign(e.currentTarget.style, btnPrimary)}
+                     >
+                        🎮 Panel de Control <span style={{ opacity: 0.7, fontSize: 13, marginLeft: 6 }}>(Admin)</span>
                      </button>
-                     <button onClick={() => handleWhatsApp("panel")} style={shareBtnStyle} title="Compartir en WhatsApp">
-                        💬
-                     </button>
+                     <div style={{ display: "flex", gap: 6, justifyContent: "center", marginTop: 6 }}>
+                        <button onClick={() => handleCopyLink("panel")} style={shareBtnStyle} title="Copiar enlace">
+                           {copiedRuta === "panel" ? "✅" : "📋"}
+                        </button>
+                        <button onClick={() => handleWhatsApp("panel")} style={shareBtnStyle} title="Compartir en WhatsApp">
+                           💬
+                        </button>
+                     </div>
                   </div>
-               </div>
+               )}
 
                <div className="lobby-options" style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10, marginTop: 10 }}>
                   {opciones.map(({ emoji, label, ruta, color }) => (
@@ -290,8 +294,17 @@ export default function Lobby() {
                <p style={{ color: "rgba(255,255,255,0.45)", fontSize: 13, marginTop: 10, letterSpacing: "0.06em", animation: "fadeSlideUp 0.5s 0.6s both" }}>
                   Juego multijugador en tiempo real
                </p>
+               <VersionSistema className="mt-2 block text-xs text-white/70" />
             </div>
 
+            {location.state?.closedRoom && (
+               <p role="status" className="mb-4 text-sm text-center text-amber-200">El panel cerró la sala {location.state.closedRoom}.</p>
+            )}
+            {resumePath && (
+               <button type="button" className="btn btn-outline btn-warning w-full mb-4" onClick={() => navigate(resumePath)}>
+                  Retomar sala {new URLSearchParams(resumePath.split("?")[1]).get("room")}
+               </button>
+            )}
             {/* Botón crear sala */}
             <div style={{ animation: "fadeSlideUp 0.5s 0.7s both" }}>
                <button
@@ -477,25 +490,6 @@ const btnPrimary = {
    cursor: "pointer",
    transition: "transform 0.2s, box-shadow 0.2s",
    boxShadow: "0 4px 20px rgba(255,215,0,0.25)"
-};
-
-const btnSecondary = {
-   display: "inline-block",
-   padding: "12px 28px",
-   background: "rgba(255,255,255,0.1)",
-   color: "rgba(255,255,255,0.85)",
-   fontWeight: 700,
-   fontSize: 15,
-   border: "1px solid rgba(255,255,255,0.2)",
-   borderRadius: 14,
-   cursor: "pointer",
-   transition: "transform 0.2s, background 0.2s"
-};
-
-const btnSecondaryHover = {
-   ...btnSecondary,
-   background: "rgba(255,255,255,0.18)",
-   transform: "translateY(-2px)"
 };
 
 const btnOutline = {

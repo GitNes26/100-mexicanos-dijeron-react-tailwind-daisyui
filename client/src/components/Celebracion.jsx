@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { useJuegoContext } from "../contexts/JuegoContext";
 
-export default function Celebration({ teamNumber, teamName, onClose }) {
+export default function Celebration({ teamNumber, tipo, puntos }) {
    const [isVisible, setIsVisible] = useState(false);
    const { equipos, teamVictoria } = useJuegoContext();
-   const winnerNumber = Number(teamVictoria || teamNumber) || null;
-   const winnerName = (winnerNumber ? equipos[winnerNumber]?.nombre : teamName) || "EQUIPO";
-   const isFinalVictory = Boolean(teamVictoria);
+   const winnerNumber = Number(teamNumber) || null;
+   const winnerName = (winnerNumber ? equipos[winnerNumber]?.nombre : null) || "EQUIPO";
+   const isFinalVictory = tipo ? tipo === "victoria" : Boolean(teamVictoria);
    const particles = useMemo(() => Array.from({ length: 54 }, (_, index) => ({
       id: index,
       left: `${(index * 37) % 100}%`,
@@ -17,15 +17,8 @@ export default function Celebration({ teamNumber, teamName, onClose }) {
 
    useEffect(() => {
       const enterTimer = requestAnimationFrame(() => setIsVisible(true));
-      const closeTimer = setTimeout(() => {
-         setIsVisible(false);
-         setTimeout(onClose, 350);
-      }, isFinalVictory ? 9000 : 4200);
-      return () => {
-         cancelAnimationFrame(enterTimer);
-         clearTimeout(closeTimer);
-      };
-   }, [isFinalVictory, onClose]);
+      return () => cancelAnimationFrame(enterTimer);
+   }, []);
 
    return (
       <div className={`celebration celebration--team-${winnerNumber || 1} ${isVisible ? "is-visible" : ""}`} role="dialog" aria-modal="true" aria-label={`${isFinalVictory ? "Victoria" : "Ronda"} para el equipo ${winnerNumber || "ganador"}, ${winnerName}`}>
@@ -39,6 +32,7 @@ export default function Celebration({ teamNumber, teamName, onClose }) {
             <div className="celebration__team-number">EQUIPO <strong>{winnerNumber || "—"}</strong></div>
             <h2>{winnerName}</h2>
             {isFinalVictory && winnerNumber && <p className="celebration__score">CON {equipos[winnerNumber]?.puntos ?? 0} PUNTOS</p>}
+            {!isFinalVictory && puntos != null && <p className="celebration__score">{puntos} PUNTOS DE LA RONDA</p>}
             <div className="celebration__trophy" aria-hidden="true">🏆</div>
          </section>
       </div>

@@ -1,565 +1,344 @@
-import { createContext, useContext, useState, useRef, useEffect, useMemo } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import useSound from "../hooks/useSound";
 import sounds from "../const/sounds";
-import bancoPredeterminado from "../data/question-banks/data-torreon-90-2026.json";
-import { sleep } from "../utils/helpers";
+import Toast from "../utils/Toast";
+import { roomPath } from "../utils/roomPath";
 import env from "../const/env";
 
 const JuegoContext = createContext();
+const HEARTBEAT_MS = 3000;
+const TIMEOUT_MS = 9000;
+const LAST_SCREEN = "mxdj:last-screen";
+
+function panelKey(code) {
+   return `mxdj:panel:${code}`;
+}
+
+function storage(key, value) {
+   try {
+      if (value === undefined) return localStorage.getItem(key);
+      if (value === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, value);
+   } catch {
+      // El enlace privado también funciona cuando el navegador deshabilita localStorage.
+   }
+   return null;
+}
+
+const emptyTeam = { nombre: "", puntos: 0, errores: 0, esperandoError: false };
+const emptyRound = { activa: false, preguntaIdx: null, acumulado: 0, jugadas: 0, reveladas: {}, enRobo: false, unoVsUno: false, muerteSubita: false };
 
 export function JuegoContextProvider({ children }) {
-   const MAX_ERRORES = 3;
-   const BLOQUEO_MS = 5000;
-   const META_PUNTOS = 300;
-
-   // --- WebSocket / Sala ---
-   const [ws, setWs] = useState(null);
-   const wsRef = useRef(null);
-   const [wsReady, setWsReady] = useState(false);
+   const { pathname, search } = useLocation();
+   const navigate = useNavigate();
+   const role = pathname.slice(1);
+   const params = new URLSearchParams(search);
+   const routeCode = params.get("room")?.toUpperCase();
+   const routeKey = role === "panel" && routeCode ? params.get("key") || storage(panelKey(routeCode)) : null;
+   const isGameScreen = ["panel", "tablero", "control/1", "control/2"].includes(role);
+   const [socketReady, setSocketReady] = useState(false);
    const [wsError, setWsError] = useState(null);
-   const [roomCode, setRoomCode] = useState(null);
-   const joinRoomRef = useRef(null);
-   const [juegoIniciado, setJuegoIniciado] = useState(false);
-   const [instruccionesVisibles, setInstruccionesVisibles] = useState(false);
+   const [membership, setMembership] = useState(null);
+   const [snapshot, setSnapshot] = useState(null);
+   const [resumePath, setResumePath] = useState(() => storage(LAST_SCREEN));
+   const [animX, setAnimX] = useState({});
+   const [clockOffset, setClockOffset] = useState(0);
+   const [, tick] = useState(0);
+   const socketRef = useRef(null);
+   const desired = useRef(null);
+   const joined = useRef(null);
+   const receivedState = useRef(null);
+   const createdKey = useRef(null);
+   const animationTimers = useRef({});
+   const lastCelebrationSound = useRef(null);
+   const { load, play, stop } = useSound();
 
-   // --- Equipos (TODO: nombre, puntos, errores, activo, bloqueado, esperandoError) ---
-   const [equipos, setEquipos] = useState({
-      1: { nombre: "", puntos: 0, errores: 0, activo: false, bloqueado: false, esperandoError: false },
-      2: { nombre: "", puntos: 0, errores: 0, activo: false, bloqueado: false, esperandoError: false }
-   });
-   const bloqueoTimer = useRef(null);
+   const clearEffects = useCallback(() => {
+      for (const timer of Object.values(animationTimers.current)) clearTimeout(timer);
+      animationTimers.current = {};
+      setAnimX({});
+      stop("temporizador");
+   }, [stop]);
 
-   // Valores derivados (para mantener compatibilidad con consumidores)
-   const eqActivo = equipos[1].activo ? 1 : equipos[2].activo ? 2 : null;
-   const eqBloqueado = equipos[1].bloqueado ? 1 : equipos[2].bloqueado ? 2 : null;
-   const eqEsperandoError = equipos[1].esperandoError ? 1 : equipos[2].esperandoError ? 2 : null;
-
-   // --- Ronda ---
-   const [ronda, setRonda] = useState({
-      activa: false,
-      preguntaIdx: null,
-      acumulado: 0,
-      jugadas: 0,
-      reveladas: {},
-      enRobo: false,
-      unoVsUno: false,
-      muerteSubita: false
-   });
-
-   // --- UI / Admin ---
-   const [preguntaPreview, setPreguntaPreview] = useState(null);
-   const [preguntasEnviadas, setPreguntasEnviadas] = useState([]);
-   const [preguntas, setPreguntas] = useState(bancoPredeterminado.preguntas);
-   const [allowKeyboard, setAllowKeyboard] = useState(true);
-   const [animX, setAnimX] = useState({ e1: false, e2: false });
-   const [showCelebration, setShowCelebration] = useState(false);
-   const [showLetrero, setShowLetrero] = useState(false);
-   const [teamVictoria, setTeamVictoria] = useState(null);
-   const [contadorActivo, setContadorActivo] = useState(false);
-   const [tiempoRestante, setTiempoRestante] = useState(10);
-   const contadorRef = useRef(null);
-
-   // --- Sonidos ---
-   const s = useSound();
    useEffect(() => {
-      if (!["/", "/tablero"].includes(window.location.pathname)) return;
-      s.load("aJugar", sounds.aJugar);
-      s.load("botonazo", sounds.botonazo);
-      s.load("correcto", sounds.correcto);
-      s.load("incorrecto", sounds.incorrecto);
-      s.load("RE", sounds.RE);
-      s.load("triunfo", sounds.triunfo);
-      s.load("robo", sounds.robo);
-      s.load("temporizador", sounds.temporizador);
+      for (const name of ["aJugar", "botonazo", "correcto", "incorrecto", "RE", "triunfo", "robo", "temporizador"]) load(name, sounds[name]);
+   }, [load]);
+
+   const sendJoin = useCallback(() => {
+      if (desired.current && socketRef.current?.readyState === WebSocket.OPEN) {
+         socketRef.current.send(JSON.stringify({ action: "joinRoom", ...desired.current }));
+      }
    }, []);
 
-   // --- WebSocket ---
-   const handleWSMessageRef = useRef(null);
-
-   function handleWSMessage(data) {
-      switch (data.action) {
-         case "roomCreated":
-            setRoomCode(data.code);
-            break;
-         case "roomJoined":
-            setRoomCode(data.code);
-            break;
-         case "playerJoined":
-            break;
-         case "updateAllState":
-            if (data.teamNames)
-               setEquipos((prev) => ({ ...prev, 1: { ...prev[1], nombre: data.teamNames.e1 || "" }, 2: { ...prev[2], nombre: data.teamNames.e2 || "" } }));
-            if (data.puntosEquipo)
-               setEquipos((prev) => ({ ...prev, 1: { ...prev[1], puntos: data.puntosEquipo.e1 ?? 0 }, 2: { ...prev[2], puntos: data.puntosEquipo.e2 ?? 0 } }));
-            break;
-         case "syncAll":
-            if (data.teamNames)
-               setEquipos((prev) => ({ ...prev, 1: { ...prev[1], nombre: data.teamNames.e1 || "" }, 2: { ...prev[2], nombre: data.teamNames.e2 || "" } }));
-            if (data.puntosEquipo)
-               setEquipos((prev) => ({ ...prev, 1: { ...prev[1], puntos: data.puntosEquipo.e1 ?? 0 }, 2: { ...prev[2], puntos: data.puntosEquipo.e2 ?? 0 } }));
-            if (Array.isArray(data.preguntas)) setPreguntas(data.preguntas);
-            if (typeof data.gameStarted === "boolean") setJuegoIniciado(data.gameStarted);
-            if (typeof data.instructionsVisible === "boolean") setInstruccionesVisibles(data.instructionsVisible);
-            if (typeof data.roundActive === "boolean" || Number.isInteger(data.questionIdx)) setRonda((prev) => ({ ...prev, activa: data.roundActive ?? prev.activa, preguntaIdx: Number.isInteger(data.questionIdx) ? data.questionIdx : prev.preguntaIdx }));
-            if (data.activeTeam === null || [1, 2].includes(Number(data.activeTeam))) {
-               const active = Number(data.activeTeam) || null;
-               setEquipos((prev) => ({ ...prev, 1: { ...prev[1], activo: active === 1, bloqueado: active === 2 }, 2: { ...prev[2], activo: active === 2, bloqueado: active === 1 } }));
-            }
-            break;
-         case "updateQuestions":
-            if (Array.isArray(data.preguntas)) { setPreguntas(data.preguntas); setPreguntasEnviadas([]); setPreguntaPreview(null); }
-            break;
-         case "error":
-            setWsError(data.message);
-            break;
-         case "updateTeamName":
-            setEquipos((prev) => ({ ...prev, [data.team === "e1" ? 1 : 2]: { ...prev[data.team === "e1" ? 1 : 2], nombre: data.name } }));
-            break;
-         case "updateTeamScore":
-            console.log("updateTeamScore", data);
-            setEquipos((prev) => ({ ...prev, [data.team === "e1" ? 1 : 2]: { ...prev[data.team === "e1" ? 1 : 2], puntos: data.score } }));
-            break;
-         case "press":
-            if (!eqActivo) {
-               s.play("botonazo");
-               activarEquipo(Number(data.team));
-            }
-            break;
-         case "activateTeam":
-            activarEquipo(data.team);
-            break;
-         case "setQuestion":
-            mostrarPregunta(data.questionIdx);
-            break;
-         case "startGame":
-            setJuegoIniciado(true);
-            break;
-         case "roundEnded":
-            setRonda((prev) => ({ ...prev, activa: false }));
-            setEquipos((prev) => ({ ...prev, 1: { ...prev[1], activo: false, bloqueado: false }, 2: { ...prev[2], activo: false, bloqueado: false } }));
-            break;
-         case "showInstructions":
-            setInstruccionesVisibles(Boolean(data.visible));
-            break;
-         case "setAnswer":
-            destapar(data.answerIdx);
-            break;
-         case "markError":
-            if (data.releaseBuzzers) {
-               setEquipos((prev) => ({ ...prev, 1: { ...prev[1], activo: false, bloqueado: false }, 2: { ...prev[2], activo: false, bloqueado: false } }));
-            }
-            marcarError(data.slot);
-            break;
-         case "activarMuerteSubita":
-            activarMuerteSubita();
-            break;
-         case "contador":
-            data.activar ? activarContador() : desactivarContador();
-            break;
-         case "darVictoria":
-            victoria(data.team);
-            break;
-         case "reset":
-            resetJuego();
-            break;
-         case "repetida":
-            reproducirRepetida();
-            break;
-         case "goToLobby":
-            resetJuego();
-            window.location.hash = "#/";
-            break;
+   const join = useCallback((code, nextRole, adminKey) => {
+      const current = desired.current;
+      if (current?.code === code && current.role === nextRole && current.adminKey === adminKey) return;
+      if (current?.code !== code) {
+         receivedState.current = null;
+         setSnapshot(null);
+         clearEffects();
       }
-   }
-
-   handleWSMessageRef.current = handleWSMessage;
+      desired.current = { code, role: nextRole, adminKey };
+      joined.current = null;
+      setMembership(null);
+      setWsError(null);
+      sendJoin();
+   }, [clearEffects, sendJoin]);
 
    useEffect(() => {
-      let socket, reconnectTimer;
-      function connectWS() {
-         socket = new WebSocket(env.VITE_WS_URL);
-         setWs(socket);
-         wsRef.current = socket;
-         socket.onopen = () => {
-            setWsReady(true);
-            setWsError(null);
-            if (joinRoomRef.current) socket.send(JSON.stringify({ action: "joinRoom", code: joinRoomRef.current }));
-         };
-         socket.onmessage = (msg) => {
-            const data = JSON.parse(msg.data);
-            handleWSMessageRef.current(data);
-         };
-         socket.onclose = () => {
-            setWsReady(false);
-            setWsError("Conexión perdida. Reconectando...");
-            reconnectTimer = setTimeout(connectWS, 2000);
-         };
-         socket.onerror = () => socket.close();
+      if (isGameScreen && routeCode) join(routeCode, role, routeKey);
+   }, [isGameScreen, routeCode, role, routeKey, join]);
+
+   const playEffect = useCallback((effect) => {
+      if (!effect) return;
+      for (const name of effect.sounds) play(name);
+      if (effect.error) {
+         const key = effect.error;
+         clearTimeout(animationTimers.current[key]);
+         setAnimX((previous) => ({ ...previous, [key]: true }));
+         animationTimers.current[key] = setTimeout(() => {
+            setAnimX((previous) => ({ ...previous, [key]: false }));
+         }, 2000);
       }
-      connectWS();
+   }, [play]);
+
+   const forgetClosedRoom = useCallback((code) => {
+      storage(panelKey(code), null);
+      const last = storage(LAST_SCREEN);
+      if (last && new URLSearchParams(last.split("?")[1]).get("room") === code) {
+         storage(LAST_SCREEN, null);
+         setResumePath(null);
+      }
+      desired.current = null;
+      joined.current = null;
+      receivedState.current = null;
+      setMembership(null);
+      setSnapshot(null);
+      setWsError(null);
+      clearEffects();
+      navigate("/", { replace: true, state: { closedRoom: code } });
+   }, [clearEffects, navigate]);
+
+   // HashRouter puede cambiar la identidad de navigate al cambiar de pantalla.
+   const closeRoomRef = useRef(forgetClosedRoom);
+   useEffect(() => { closeRoomRef.current = forgetClosedRoom; }, [forgetClosedRoom]);
+
+   useEffect(() => {
+      let socket;
+      let retry;
+      let disposed = false;
+      let lastMessage = 0;
+
+      function disconnect() {
+         const previous = socket;
+         socket = null;
+         socketRef.current = null;
+         if (previous) previous.close();
+         joined.current = null;
+         setMembership(null);
+         setSocketReady(false);
+      }
+
+      function reconnect() {
+         disconnect();
+         clearTimeout(retry);
+         if (!disposed) retry = setTimeout(connect, 1200);
+      }
+
+      function connect() {
+         if (disposed || socket) return;
+         const current = new WebSocket(env.VITE_WS_URL);
+         socket = current;
+         socketRef.current = current;
+         lastMessage = Date.now();
+         current.onopen = () => {
+            if (current !== socket) return;
+            lastMessage = Date.now();
+            setSocketReady(true);
+            sendJoin();
+         };
+         current.onmessage = ({ data: payload }) => {
+            if (current !== socket) return;
+            lastMessage = Date.now();
+            const data = JSON.parse(payload);
+            const target = desired.current;
+            switch (data.action) {
+               case "roomCreated":
+                  createdKey.current = { code: data.code, adminKey: data.adminKey };
+                  storage(panelKey(data.code), data.adminKey);
+                  desired.current = { code: data.code, role: "lobby", adminKey: null };
+                  break;
+               case "syncAll": {
+                  if (data.code !== target?.code || data.role !== target.role) break;
+                  const key = data.role === "panel" ? target.adminKey : createdKey.current?.code === data.code ? createdKey.current.adminKey : storage(panelKey(data.code));
+                  if (key) storage(panelKey(data.code), key);
+                  const screen = { code: data.code, role: data.role, adminKey: key };
+                  joined.current = screen;
+                  receivedState.current = { ...data.state, revision: data.revision };
+                  setSnapshot(receivedState.current);
+                  setClockOffset(data.serverTime - Date.now());
+                  setMembership(screen);
+                  setWsError(null);
+                  if (data.role !== "lobby" || key) {
+                     const path = roomPath(data.role === "lobby" ? "panel" : data.role, data.code, key);
+                     storage(LAST_SCREEN, path);
+                     setResumePath(path);
+                  }
+                  break;
+               }
+               case "state":
+                  if (data.code !== joined.current?.code || data.revision <= receivedState.current.revision) break;
+                  receivedState.current = { ...receivedState.current, ...data.state, revision: data.revision };
+                  setSnapshot(receivedState.current);
+                  setClockOffset(data.serverTime - Date.now());
+                  playEffect(data.effect);
+                  break;
+               case "effect":
+                  if (data.code === joined.current?.code) playEffect(data.effect);
+                  break;
+               case "goToLobby":
+                  if (data.code === target?.code) closeRoomRef.current(data.code);
+                  break;
+               case "error":
+                  if (["ROOM_MISSING", "ROOM_CLOSED", "PANEL_KEY"].includes(data.code) && data.room === target?.code) {
+                     if (data.code === "ROOM_CLOSED") {
+                        closeRoomRef.current(data.room);
+                     } else {
+                        setWsError(data.message);
+                     }
+                  } else if (data.code === "SAVE_FAILED" && !target) {
+                     setWsError(data.message);
+                  } else {
+                     Toast.Error(data.message);
+                  }
+                  break;
+            }
+         };
+         current.onclose = current.onerror = () => {
+            if (current === socket) reconnect();
+         };
+      }
+
+      function ping() {
+         if (!socket) return connect();
+         if (Date.now() - lastMessage > TIMEOUT_MS) return reconnect();
+         if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ action: "ping" }));
+      }
+
+      function wake() {
+         if (document.visibilityState === "visible") ping();
+      }
+
+      function online() {
+         clearTimeout(retry);
+         disconnect();
+         connect();
+      }
+
+      connect();
+      const heartbeat = setInterval(ping, HEARTBEAT_MS);
+      window.addEventListener("online", online);
+      window.addEventListener("offline", reconnect);
+      window.addEventListener("pageshow", wake);
+      document.addEventListener("visibilitychange", wake);
       return () => {
-         if (socket) socket.close();
-         if (reconnectTimer) clearTimeout(reconnectTimer);
+         disposed = true;
+         clearInterval(heartbeat);
+         clearTimeout(retry);
+         window.removeEventListener("online", online);
+         window.removeEventListener("offline", reconnect);
+         window.removeEventListener("pageshow", wake);
+         document.removeEventListener("visibilitychange", wake);
+         disconnect();
+         clearEffects();
       };
+   }, [clearEffects, playEffect, sendJoin]);
+
+   const now = Date.now() + clockOffset;
+   const contadorActivo = (snapshot?.contadorHasta ?? 0) > now;
+   const equipoActivo = snapshot?.equipoActivo ?? null;
+   const equipoBloqueado = equipoActivo &&
+      ((snapshot?.bloqueoHasta ?? 0) > now || snapshot?.ronda.enRobo) ? 3 - equipoActivo : null;
+   const celebracionPendiente = snapshot?.celebracion?.hasta > now ? snapshot.celebracion : null;
+   const celebracion = celebracionPendiente && (celebracionPendiente.desde ?? 0) <= now ? celebracionPendiente : null;
+   const celebrandoRonda = celebracionPendiente?.tipo === "ronda";
+   const acumuladoRonda = celebrandoRonda ? celebracionPendiente.puntos ?? 0 : snapshot?.ronda.acumulado ?? 0;
+   const celebrationSound = celebracion && role === "tablero" && membership?.code === routeCode
+      ? `${routeCode}:${celebracion.hasta}` : null;
+
+   useEffect(() => {
+      if (!celebrationSound || lastCelebrationSound.current === celebrationSound) return;
+      lastCelebrationSound.current = celebrationSound;
+      play("triunfo");
+   }, [celebrationSound, play]);
+
+   const showSuddenDeath = snapshot?.ronda.muerteSubita && (snapshot?.ronda.muerteSubitaHasta ?? 0) > now;
+   const puntosPendientes = role === "tablero" && Object.values(snapshot?.ronda.reveladas ?? {}).some((desde) => desde > now);
+   const isTimed = contadorActivo || Boolean(celebracionPendiente) || puntosPendientes || showSuddenDeath || (snapshot?.bloqueoHasta ?? 0) > now;
+   useEffect(() => {
+      if (!isTimed) return;
+      const timer = setInterval(() => tick((value) => value + 1), 250);
+      return () => clearInterval(timer);
+   }, [isTimed]);
+
+   useEffect(() => {
+      if (!contadorActivo) stop("temporizador");
+   }, [contadorActivo, stop]);
+
+   const send = useCallback((data) => {
+      const socket = socketRef.current;
+      const room = joined.current;
+      if (!room || socket?.readyState !== WebSocket.OPEN) return;
+      socket.send(JSON.stringify({ ...data, room: room.code, roundId: receivedState.current?.ronda.id }));
    }, []);
 
    function crearSala() {
+      if (socketRef.current?.readyState !== WebSocket.OPEN) return false;
+      desired.current = null;
+      joined.current = null;
+      setMembership(null);
       setWsError(null);
-      send({ action: "createRoom" });
-   }
-   function unirseaSala(code) {
-      joinRoomRef.current = String(code || "").toUpperCase();
-      setWsError(null);
-      send({ action: "joinRoom", code: joinRoomRef.current });
+      socketRef.current.send(JSON.stringify({ action: "createRoom" }));
+      return true;
    }
 
-   const send = (data) => {
-      const socket = wsRef.current;
-      if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(data));
-   };
-
-   // --- Contador ---
-   function activarContador() {
-      setContadorActivo(true);
-      setTiempoRestante(10);
-      if (contadorRef.current) clearInterval(contadorRef.current);
-      s.play("temporizador");
-      contadorRef.current = setInterval(() => {
-         setTiempoRestante((prev) => {
-            if (prev <= 1) {
-               clearInterval(contadorRef.current);
-               setContadorActivo(false);
-               s.stop("temporizador");
-               // agregar aqui
-               return 0;
-            }
-            return prev - 1;
-         });
-      }, 1000);
-   }
-   function desactivarContador() {
-      s.stop("temporizador");
-      setContadorActivo(false);
-      setTiempoRestante(10);
-      if (contadorRef.current) clearInterval(contadorRef.current);
-   }
-
-   // --- Game Logic ---
-   function mostrarPregunta(i) {
-      s.play("aJugar");
-      setRonda({ activa: true, preguntaIdx: i, acumulado: 0, jugadas: ronda.jugadas + 1, reveladas: {}, enRobo: false, unoVsUno: true, muerteSubita: false });
-      setEquipos((prev) => ({
-         ...prev,
-         1: { ...prev[1], errores: 0, activo: false, bloqueado: false, esperandoError: false },
-         2: { ...prev[2], errores: 0, activo: false, bloqueado: false, esperandoError: false }
-      }));
-      setPreguntasEnviadas((prev) => [...prev, i]);
-      if (bloqueoTimer.current) {
-         clearTimeout(bloqueoTimer.current);
-         bloqueoTimer.current = null;
-      }
-   }
-
-   function activarEquipo(n) {
-      if (eqActivo) return;
-      setEquipos((prev) => ({
-         ...prev,
-         1: { ...prev[1], activo: n === 1, bloqueado: n === 2 },
-         2: { ...prev[2], activo: n === 2, bloqueado: n === 1 }
-      }));
-      if (bloqueoTimer.current) clearTimeout(bloqueoTimer.current);
-      bloqueoTimer.current = setTimeout(
-         () => setEquipos((prev) => ({ ...prev, 1: { ...prev[1], bloqueado: false }, 2: { ...prev[2], bloqueado: false } })),
-         BLOQUEO_MS
-      );
-   }
-
-   async function actualizarPuntaje(key = null) {
-      const prevReveladas = ronda.reveladas;
-      const respuestasReveladas = key ? { ...prevReveladas, [key]: true } : { ...prevReveladas };
-      const destapadas = Object.keys(respuestasReveladas).filter((k) => k.startsWith(`${ronda.preguntaIdx}-`)).length;
-      const idxDestapadas = Object.keys(respuestasReveladas).map((k) => Number(k.split(`${ronda.preguntaIdx}-`).reverse()[0]));
-      setRonda((prev) => ({ ...prev, reveladas: respuestasReveladas }));
-      let puntosAcumulados = 0;
-      preguntas[ronda.preguntaIdx]?.respuestas.forEach((r, i) => {
-         if (idxDestapadas.includes(i)) puntosAcumulados += r.puntos;
-      });
-      return { destapadas, puntosAcumulados };
-   }
-
-   async function ganaRonda(puntosAcumulados, equipoGanador = null) {
-      s.play("triunfo");
-      setShowCelebration(true);
-      await sleep(4000);
-      const ganador = equipoGanador || eqActivo;
-      setEquipos((prev) => ({ ...prev, [ganador]: { ...prev[ganador], puntos: prev[ganador].puntos + puntosAcumulados } }));
-      await sleep(1000);
-      setRonda((prev) => ({ ...prev, acumulado: 0, activa: false }));
-      send({ action: "roundEnded" });
-   }
-
-   function victoria(team) {
-      s.play("triunfo");
-      setTeamVictoria(team);
-      setShowCelebration(true);
-   }
-
-   async function destapar(i) {
-      desactivarContador();
-      if (!eqActivo) return s.play("RE");
-      if (ronda.preguntaIdx == null) return;
-      const key = `${ronda.preguntaIdx}-${i}`;
-      if (ronda.reveladas[key]) return;
-      const { destapadas, puntosAcumulados } = await actualizarPuntaje(key);
-      const puntos = preguntas[ronda.preguntaIdx].respuestas[i].puntos || 0;
-      s.play("correcto");
-      await sleep(3000);
-      setRonda((prev) => ({ ...prev, acumulado: puntosAcumulados }));
-      if (!ronda.activa) return;
-      if (eqActivo) {
-         const totalRespuestas = preguntas[ronda.preguntaIdx].respuestas.length;
-         if (destapadas === totalRespuestas) {
-            await ganaRonda(puntosAcumulados);
-            return;
-         }
-         const maxPuntos = Math.max(...preguntas[ronda.preguntaIdx].respuestas.map((r) => r.puntos || 0));
-         if (ronda.unoVsUno || ronda.muerteSubita) {
-            if (ronda.enRobo) {
-               if (puntos < puntosAcumulados - puntos)
-                  setEquipos((prev) => ({ ...prev, 1: { ...prev[1], activo: eqActivo === 2 }, 2: { ...prev[2], activo: eqActivo === 1 } })); //setRonda((prev) => ({ ...prev, unoVsUno: false, muerteSubita: false, enRobo: false }));
-               // if (puntos === maxPuntos) setRonda((prev) => ({ ...prev, unoVsUno: false, muerteSubita: false, enRobo: false }));
-               // else {
-
-               setRonda((prev) => ({ ...prev, unoVsUno: false, muerteSubita: false, enRobo: false }));
-               // }
-               return;
-            }
-            if (puntos === maxPuntos) {
-               setEquipos((prev) => ({
-                  ...prev,
-                  [eqActivo]: { ...prev[eqActivo], esperandoError: true },
-                  [eqActivo === 1 ? 2 : 1]: { ...prev[eqActivo === 1 ? 2 : 1], esperandoError: false }
-               }));
-               setRonda((prev) => ({ ...prev, muerteSubita: false, unoVsUno: false }));
-            } else {
-               activarRobo(eqActivo === 1 ? 2 : 1);
-               setEquipos((prev) => ({ ...prev, [eqActivo]: { ...prev[eqActivo], bloqueado: true, esperandoError: false } }));
-            }
-            setRonda((prev) => ({ ...prev, muerteSubita: false }));
-            return;
-         }
-         if (ronda.enRobo) {
-            if (puntos > 0) {
-               s.play("triunfo");
-               setShowCelebration(true);
-               await sleep(4000);
-               setEquipos((prev) => ({ ...prev, [eqActivo]: { ...prev[eqActivo], puntos: prev[eqActivo].puntos + puntosAcumulados } }));
-               await sleep(1000);
-            } else {
-               const otro = eqActivo === 1 ? 2 : 1;
-               setEquipos((prev) => ({ ...prev, 1: { ...prev[1], activo: otro === 1 }, 2: { ...prev[2], activo: otro === 2 } }));
-               s.play("triunfo");
-               setShowCelebration(true);
-               await sleep(4000);
-               setEquipos((prev) => ({ ...prev, [otro]: { ...prev[otro], puntos: prev[otro].puntos + puntosAcumulados } }));
-            }
-            setRonda((prev) => ({ ...prev, activa: false, enRobo: false, acumulado: 0 }));
-         }
-      }
-   }
-
-   function activarMuerteSubita() {
-      s.play("robo");
-      setRonda((prev) => ({ ...prev, muerteSubita: true }));
-      setEquipos((prev) => ({
-         ...prev,
-         1: { ...prev[1], activo: false, bloqueado: false, esperandoError: false },
-         2: { ...prev[2], activo: false, bloqueado: false, esperandoError: false }
-      }));
-      setShowLetrero(true);
-   }
-
-   async function marcarError(slot) {
-      if (slot === 0) {
-         s.play("incorrecto");
-         setAnimX((prev) => ({ ...prev, ind: true }));
-         setTimeout(() => setAnimX((prev) => ({ ...prev, ind: false })), 2000);
-         if (!eqActivo) return;
-         if (ronda.unoVsUno || ronda.muerteSubita) {
-            if (ronda.enRobo) {
-               if (ronda.unoVsUno && Object.keys(ronda.reveladas).length > 0) {
-                  setEquipos((prev) => ({ ...prev, 1: { ...prev[1], activo: eqActivo === 2 }, 2: { ...prev[2], activo: eqActivo === 1 } }));
-                  setRonda((prev) => ({ ...prev, unoVsUno: false }));
-               } else setEquipos((prev) => ({ ...prev, 1: { ...prev[1], activo: false }, 2: { ...prev[2], activo: false } }));
-               setEquipos((prev) => ({
-                  ...prev,
-                  1: { ...prev[1], bloqueado: false, esperandoError: false },
-                  2: { ...prev[2], bloqueado: false, esperandoError: false }
-               }));
-               setRonda((prev) => ({ ...prev, enRobo: false, muerteSubita: false }));
-            } else activarRobo(eqActivo === 1 ? 2 : 1);
-            return;
-         }
-         if (ronda.enRobo) {
-            const equipoGanador = eqActivo === 1 ? 2 : 1;
-            setEquipos((prev) => ({ ...prev, 1: { ...prev[1], activo: equipoGanador === 1 }, 2: { ...prev[2], activo: equipoGanador === 2 } }));
-            const { puntosAcumulados } = await actualizarPuntaje();
-            ganaRonda(puntosAcumulados, equipoGanador);
-            setRonda((prev) => ({ ...prev, activa: false }));
-         }
-         return;
-      }
-      if (!eqActivo) return;
-      const eqKey = eqActivo;
-      if (slot !== equipos[eqKey].errores + 1) return;
-      s.play("incorrecto");
-      setEquipos((prev) => {
-         const err = Math.min(MAX_ERRORES, slot);
-         if (err >= MAX_ERRORES) activarRobo(eqActivo === 1 ? 2 : 1);
-         return { ...prev, [eqKey]: { ...prev[eqKey], errores: err } };
-      });
-      setAnimX((prev) => ({ ...prev, [eqKey === 1 ? "e1" : "e2"]: true }));
-      setTimeout(() => setAnimX((prev) => ({ ...prev, [eqKey === 1 ? "e1" : "e2"]: false })), 2000);
-   }
-
-   function reproducirRepetida() {
-      s.play("RE");
-   }
-
-   function activarRobo(equipoQueRoba) {
-      s.play("robo");
-      setRonda((prev) => ({ ...prev, enRobo: true }));
-      setEquipos((prev) => ({
-         ...prev,
-         1: { ...prev[1], activo: equipoQueRoba === 1, bloqueado: equipoQueRoba === 2 },
-         2: { ...prev[2], activo: equipoQueRoba === 2, bloqueado: equipoQueRoba === 1 }
-      }));
-   }
-
-   function resetJuego() {
-      setEquipos({
-         1: { nombre: "", puntos: 0, errores: 0, activo: false, bloqueado: false, esperandoError: false },
-         2: { nombre: "", puntos: 0, errores: 0, activo: false, bloqueado: false, esperandoError: false }
-      });
-      setRonda({ activa: false, preguntaIdx: null, acumulado: 0, jugadas: 0, reveladas: {}, enRobo: false, unoVsUno: false, muerteSubita: false });
-      setPreguntasEnviadas([]);
-      setPreguntaPreview(null);
-      setShowLetrero(false);
-      setShowCelebration(false);
-      setContadorActivo(false);
-      setTeamVictoria(null);
-      setJuegoIniciado(false);
-      setInstruccionesVisibles(false);
-   }
-
-   const contextValue = useMemo(
-      () => ({
-         PREGUNTAS: preguntas,
-         MAX_ERRORES,
-         BLOQUEO_MS,
-         META_PUNTOS,
-         ws,
-         wsReady,
+   return (
+      <JuegoContext.Provider value={{
+         MAX_ERRORES: 3,
+         PREGUNTAS: snapshot?.preguntas ?? [],
+         banco: snapshot?.banco,
+         wsReady: isGameScreen ? membership?.code === routeCode && membership?.role === role : socketReady,
          wsError,
-         roomCode,
-         juegoIniciado,
-         instruccionesVisibles,
+         roomCode: membership?.code,
+         adminKey: membership?.adminKey,
+         resumePath,
          crearSala,
-         unirseaSala,
+         unirseaSala: (code) => join(code.toUpperCase(), "lobby", null),
          send,
-         equipos,
-         setPreguntas,
-         setEquipos,
-         ronda,
-         setRonda,
-         equipoActivo: eqActivo,
-         equipoBloqueado: eqBloqueado,
-         equipoEsperandoError: eqEsperandoError,
+         equipos: snapshot?.equipos ?? { 1: emptyTeam, 2: emptyTeam },
+         ronda: snapshot?.ronda ?? emptyRound,
+         preguntasEnviadas: snapshot?.preguntasEnviadas ?? [],
+         juegoIniciado: snapshot?.juegoIniciado ?? false,
+         instruccionesVisibles: snapshot?.instruccionesVisibles ?? false,
+         equipoActivo,
+         equipoBloqueado,
          animX,
-         setAnimX,
-         preguntaPreview,
-         setPreguntaPreview,
-         preguntasEnviadas,
-         setPreguntasEnviadas,
-         allowKeyboard,
-         setAllowKeyboard,
-         showCelebration,
-         setShowCelebration,
-         showLetrero,
-         setShowLetrero,
+         celebracion,
+         celebrandoRonda,
+         acumuladoRonda,
+         horaServidor: now,
+         showSuddenDeath,
+         teamVictoria: snapshot?.teamVictoria,
          contadorActivo,
-         tiempoRestante,
-         mostrarPregunta,
-         activarEquipo,
-         destapar,
-         marcarError,
-         reproducirRepetida,
-         activarRobo,
-         resetJuego,
-         activarMuerteSubita,
-         activarContador,
-         desactivarContador,
-         handleWSMessage,
-         s,
-         victoria,
-         teamVictoria
-      }),
-      [
-         preguntas,
-         MAX_ERRORES,
-         BLOQUEO_MS,
-         META_PUNTOS,
-         ws,
-         wsReady,
-         wsError,
-         roomCode,
-         juegoIniciado,
-         instruccionesVisibles,
-         crearSala,
-         unirseaSala,
-         send,
-         equipos,
-         setPreguntas,
-         setEquipos,
-         ronda,
-         setRonda,
-         eqActivo,
-         eqBloqueado,
-         eqEsperandoError,
-         animX,
-         setAnimX,
-         preguntaPreview,
-         setPreguntaPreview,
-         preguntasEnviadas,
-         setPreguntasEnviadas,
-         allowKeyboard,
-         setAllowKeyboard,
-         showCelebration,
-         setShowCelebration,
-         showLetrero,
-         setShowLetrero,
-         contadorActivo,
-         tiempoRestante,
-         mostrarPregunta,
-         activarEquipo,
-         destapar,
-         marcarError,
-         reproducirRepetida,
-         activarRobo,
-         resetJuego,
-         activarMuerteSubita,
-         activarContador,
-         desactivarContador,
-         handleWSMessage,
-         s,
-         victoria,
-         teamVictoria
-      ]
+         tiempoRestante: contadorActivo ? Math.ceil((snapshot.contadorHasta - now) / 1000) : 0
+      }}>
+         {children}
+      </JuegoContext.Provider>
    );
-
-   return <JuegoContext.Provider value={contextValue}>{children}</JuegoContext.Provider>;
 }
 
+// eslint-disable-next-line react-refresh/only-export-components
 export function useJuegoContext() {
    return useContext(JuegoContext);
 }

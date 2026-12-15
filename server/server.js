@@ -1,165 +1,155 @@
-import { WebSocketServer } from "ws";
-const WS_PORT = 3001;
-const wss = new WebSocketServer({ port: WS_PORT });
+import { randomBytes, randomInt } from "node:crypto";
+import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { WebSocket, WebSocketServer } from "ws";
+import { applyGameAction, initialState } from "./game.js";
 
+const dataDir = process.env.MXDJ_ROOMS_DIR || fileURLToPath(new URL("./.rooms/", import.meta.url));
+const heartbeatMs = Number(process.env.MXDJ_HEARTBEAT_MS || 5000);
 const rooms = new Map();
-
-function initialRoomState() {
-   return { teamNames: { e1: "", e2: "" }, puntosEquipo: { e1: 0, e2: 0 }, preguntas: null, gameStarted: false, roundActive: false, activeTeam: null, instructionsVisible: false };
+const roundActions = new Set(["press", "activateTeam", "clearActiveTeam", "setAnswer", "markError", "activarMuerteSubita"]);
+mkdirSync(dataDir, { recursive: true });
+for (const file of readdirSync(dataDir)) {
+   if (/^[A-Z0-9]{4}\.json$/.test(file)) {
+      const record = JSON.parse(readFileSync(join(dataDir, file), "utf8"));
+      rooms.set(file.slice(0, 4), { ...record, clients: new Set() });
+   }
 }
 
-function generarCodigo() {
+function saveRoom(code, record) {
+   const { clients, ...stored } = record;
+   const file = join(dataDir, `${code}.json`);
+   writeFileSync(`${file}.tmp`, JSON.stringify(stored), { mode: 0o600, flush: true });
+   renameSync(`${file}.tmp`, file);
+   rooms.set(code, record);
+}
+
+function createCode() {
    const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+   if (rooms.size >= chars.length ** 4) throw new Error("Se agotaron los códigos de sala");
    let code;
    do {
-      code = Array.from({ length: 4 }, () => chars[Math.floor(Math.random() * chars.length)]).join("");
+      code = Array.from({ length: 4 }, () => chars[randomInt(chars.length)]).join("");
    } while (rooms.has(code));
    return code;
 }
 
+function send(ws, message) {
+   if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message));
+}
+
+function broadcast(room, message) {
+   const payload = JSON.stringify(message);
+   for (const ws of room.clients) {
+      if (ws.readyState === WebSocket.OPEN) ws.send(payload);
+   }
+}
+
+function error(ws, code, message, room) {
+   send(ws, { action: "error", code, message, room });
+}
+
+function detach(ws) {
+   rooms.get(ws.roomCode)?.clients.delete(ws);
+   ws.roomCode = null;
+   ws.role = null;
+}
+
+function attach(ws, room, code, role) {
+   detach(ws);
+   ws.roomCode = code;
+   ws.role = role;
+   room.clients.add(ws);
+   send(ws, { action: "syncAll", code, role, revision: room.revision, state: room.state, serverTime: Date.now() });
+}
+
+const wss = new WebSocketServer({ port: Number(process.env.PORT ?? 3001), maxPayload: 4 * 1024 * 1024 });
+
 wss.on("connection", (ws) => {
-   console.log("🟢 Cliente conectado");
-
-   ws.on("error", (err) => console.error("🔴 WS error:", err.message));
-
+   ws.alive = true;
+   ws.on("pong", () => { ws.alive = true; });
+   ws.on("error", (err) => console.error("WebSocket:", err.message));
+   ws.on("close", () => detach(ws));
    ws.on("message", (msg) => {
       let data;
       try {
          data = JSON.parse(msg.toString());
       } catch {
-         return ws.send(JSON.stringify({ action: "error", message: "Formato inválido" }));
+         return error(ws, "INVALID", "Formato inválido");
       }
+      if (typeof data?.action !== "string") return;
+      try {
+         if (data.action === "ping") return send(ws, { action: "pong" });
+         if (data.action === "createRoom") {
+            const code = createCode();
+            const adminKey = randomBytes(32).toString("hex");
+            const room = { adminKey, revision: 0, state: initialState(), clients: new Set() };
+            saveRoom(code, room);
+            send(ws, { action: "roomCreated", code, adminKey });
+            return attach(ws, room, code, "lobby");
+         }
 
-      if (data.action === "createRoom") {
-         if (ws.roomCode) {
-            const oldRoom = rooms.get(ws.roomCode);
-            if (oldRoom) {
-               oldRoom.clients.delete(ws);
-               if (oldRoom.clients.size === 0) rooms.delete(ws.roomCode);
+         if (data.action === "joinRoom") {
+            detach(ws);
+            const code = typeof data.code === "string" ? data.code.toUpperCase() : "";
+            const room = rooms.get(code);
+            if (!room) return error(ws, "ROOM_MISSING", "Sala no encontrada", code);
+            if (room.closed) return error(ws, "ROOM_CLOSED", "El panel cerró la sala", code);
+            if (!["lobby", "panel", "tablero", "control/1", "control/2"].includes(data.role)) {
+               return error(ws, "INVALID_ROLE", "Pantalla inválida", code);
             }
-         }
-         const code = generarCodigo();
-         rooms.set(code, { clients: new Set([ws]), state: initialRoomState() });
-         ws.roomCode = code;
-         ws.send(JSON.stringify({ action: "roomCreated", code }));
-         return;
-      }
-
-      if (data.action === "joinRoom") {
-         const room = rooms.get(data.code);
-         if (room) {
-            room.clients.add(ws);
-            ws.roomCode = data.code;
-            ws.send(JSON.stringify({ action: "roomJoined", code: data.code }));
-            // Enviar estado actual de la sala al nuevo cliente
-            if (room.state) {
-               ws.send(JSON.stringify({ action: "syncAll", ...room.state }));
+            if (data.role === "panel" && data.adminKey !== room.adminKey) {
+               return error(ws, "PANEL_KEY", "Abre el enlace privado del panel para administrar esta sala", code);
             }
-            room.clients.forEach((client) => {
-               if (client !== ws && client.readyState === 1) {
-                  client.send(JSON.stringify({ action: "playerJoined" }));
-               }
-            });
-         } else {
-            ws.send(JSON.stringify({ action: "error", message: "Sala no encontrada" }));
+            return attach(ws, room, code, data.role);
          }
-         return;
-      }
 
-      if (data.action === "closeRoom") {
          const room = rooms.get(ws.roomCode);
-         if (room) {
-            const payload = JSON.stringify({ action: "goToLobby" });
-            room.clients.forEach((client) => {
-               if (client.readyState === 1) client.send(payload);
-            });
-            rooms.delete(ws.roomCode);
+         if (!room || room.closed || data.room !== ws.roomCode) return;
+         if (data.action === "press") {
+            if (ws.role !== "tablero" && ws.role !== `control/${data.team}`) return;
+         } else if (ws.role !== "panel") {
+            return error(ws, "PANEL_ONLY", "Esta acción requiere el panel", ws.roomCode);
          }
-         return;
-      }
 
-      if (data.action === "updateAllState") {
-         const room = rooms.get(ws.roomCode);
-         if (room) {
-            room.state = { ...room.state, teamNames: data.teamNames || room.state.teamNames, puntosEquipo: data.puntosEquipo || room.state.puntosEquipo, preguntas: data.preguntas || room.state.preguntas };
-         }
-      }
-
-      if (data.action === "startGame") {
-         const room = rooms.get(ws.roomCode);
-         if (room) room.state = { ...room.state, gameStarted: true, roundActive: false, activeTeam: null };
-      }
-
-      if (data.action === "setQuestion") {
-         const room = rooms.get(ws.roomCode);
-         if (room) room.state = { ...room.state, gameStarted: true, roundActive: true, activeTeam: null, questionIdx: data.questionIdx };
-      }
-
-      if (data.action === "activateTeam") {
-         const room = rooms.get(ws.roomCode);
-         const team = Number(data.team);
-         if (room && room.state.roundActive && [1, 2].includes(team)) room.state.activeTeam = team;
-      }
-
-      if (data.action === "roundEnded") {
-         const room = rooms.get(ws.roomCode);
-         if (room) room.state = { ...room.state, roundActive: false, activeTeam: null };
-      }
-
-      if (data.action === "showInstructions") {
-         const room = rooms.get(ws.roomCode);
-         if (room) room.state = { ...room.state, instructionsVisible: Boolean(data.visible) };
-      }
-
-      if (data.action === "markError" && data.releaseBuzzers) {
-         const room = rooms.get(ws.roomCode);
-         if (room && room.state.roundActive) room.state = { ...room.state, activeTeam: null };
-      }
-
-      if (data.action === "reset") {
-         const room = rooms.get(ws.roomCode);
-         if (room) room.state = { ...initialRoomState(), preguntas: room.state.preguntas };
-      }
-
-      if (data.action === "updateQuestions") {
-         const room = rooms.get(ws.roomCode);
-         const preguntas = data.preguntas;
-         const validas = Array.isArray(preguntas) && preguntas.length > 0 && preguntas.length <= 1000 && preguntas.every((p) => typeof p?.texto === "string" && Array.isArray(p.respuestas) && p.respuestas.length > 0 && p.respuestas.length <= 10 && p.respuestas.every((r) => typeof r?.texto === "string" && Number.isFinite(Number(r.puntos))));
-         if (!(room && validas)) {
-            if (ws.readyState === 1) ws.send(JSON.stringify({ action: "error", message: "Banco de preguntas inválido" }));
+         if (data.action === "closeRoom") {
+            saveRoom(ws.roomCode, { closed: true, clients: new Set() });
+            broadcast(room, { action: "goToLobby", code: ws.roomCode });
+            for (const client of room.clients) detach(client);
             return;
          }
-         room.state = { ...room.state, preguntas };
-      }
 
-      if (ws.roomCode) {
-         const room = rooms.get(ws.roomCode);
-         if (room) {
-            if (data.action === "press") {
-               const team = Number(data.team);
-               if (!room.state.roundActive || room.state.activeTeam || ![1, 2].includes(team)) return;
-               room.state.activeTeam = team;
-            }
-            const payload = msg.toString();
-            room.clients.forEach((client) => {
-               if (client.readyState === 1) {
-                  client.send(payload);
-               }
-            });
+         if (roundActions.has(data.action) && data.roundId !== room.state.ronda.id) return;
+         const now = Date.now();
+         const revision = room.revision + 1;
+         const { state, effect } = applyGameAction(room.state, data, now, revision);
+         if (state === room.state) {
+            if (effect.sounds.length) broadcast(room, { action: "effect", code: ws.roomCode, effect });
+            if (data.action === "updateQuestions") error(ws, "INVALID_BANK", "No se pudo cambiar el banco de preguntas", ws.roomCode);
+            return;
          }
-      }
-   });
 
-   ws.on("close", () => {
-      if (ws.roomCode) {
-         const room = rooms.get(ws.roomCode);
-         if (room) {
-            room.clients.delete(ws);
-            // La sala permanece en memoria para permitir que móviles bloqueados o recargados vuelvan a entrar.
-         }
+         saveRoom(ws.roomCode, { ...room, state, revision });
+         const { preguntas, ...snapshot } = state;
+         if (preguntas !== room.state.preguntas) snapshot.preguntas = preguntas;
+         broadcast(room, { action: "state", code: ws.roomCode, state: snapshot, effect, revision, serverTime: now });
+      } catch (err) {
+         console.error("No se pudo guardar o procesar la sala:", err);
+         error(ws, "SAVE_FAILED", "No se confirmó el cambio en el servidor. Inténtalo de nuevo.", ws.roomCode);
       }
-      ws.removeAllListeners();
    });
 });
 
-console.log(`Servidor WebSocket en ws://localhost:${WS_PORT} 🚀`);
+const heartbeat = setInterval(() => {
+   for (const ws of wss.clients) {
+      if (!ws.alive) {
+         ws.terminate();
+         continue;
+      }
+      ws.alive = false;
+      ws.ping();
+   }
+}, heartbeatMs);
+wss.on("close", () => clearInterval(heartbeat));
+wss.on("listening", () => console.log(`Servidor WebSocket en el puerto ${wss.address().port}`));

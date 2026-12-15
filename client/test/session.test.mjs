@@ -1,0 +1,242 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright-core";
+import packageInfo from "../package.json" with { type: "json" };
+import defaultBank from "../src/data/question-banks/data-torreon-90-2026.json" with { type: "json" };
+import { createServer } from "vite";
+import { startServer } from "../../server/test/startServer.mjs";
+
+test("Las cuatro pantallas se recuperan de cortes, suspensión, recargas y cambio de dispositivo", { timeout: 120000 }, async () => {
+   const directory = await mkdtemp(join(tmpdir(), "mxdj-browser-"));
+   let server;
+   let vite;
+   let browser;
+   try {
+      server = await startServer(directory);
+      process.env.VITE_WS_URL = server.url;
+      vite = await createServer({
+         root: fileURLToPath(new URL("../", import.meta.url)),
+         server: { host: "127.0.0.1", port: 0, hmr: false }
+      });
+      await vite.listen();
+      const origin = `http://127.0.0.1:${vite.httpServer.address().port}/`;
+      browser = await chromium.launch({ channel: process.env.MXDJ_BROWSER_CHANNEL || "chrome", headless: true });
+      const failures = [];
+      async function device(mobile = false) {
+         const context = await browser.newContext({
+            viewport: mobile ? { width: 430, height: 850 } : { width: 1600, height: 950 },
+            isMobile: mobile,
+            hasTouch: mobile
+         });
+         const page = await context.newPage();
+         page.setDefaultTimeout(15000);
+         page.on("pageerror", (err) => failures.push(err.message));
+         return { context, page };
+      }
+
+      const panel = await device();
+      const versionLabel = `Versión ${packageInfo.version}`;
+      const versionOn = ({ page }) => page.getByText(versionLabel, { exact: true }).waitFor();
+      await panel.page.goto(origin);
+      await versionOn(panel);
+      await panel.page.getByRole("button", { name: /Crear Sala Nueva/ }).click();
+      await panel.page.getByRole("heading", { name: "¡Sala Lista!" }).waitFor();
+      await versionOn(panel);
+      await panel.page.getByRole("button", { name: /Panel de Control/ }).click();
+      await panel.page.getByRole("button", { name: "Cerrar Sala" }).waitFor();
+      await versionOn(panel);
+      const privateLink = panel.page.url();
+      const [room] = privateLink.match(/(?<=room=)[A-Z0-9]{4}/);
+      assert.match(privateLink, /&key=[a-f0-9]{64}$/);
+      const [board, red, blue] = await Promise.all([device(), device(true), device(true)]);
+      const paths = ["tablero", "control/1", "control/2"].map((path) => `${origin}#/${path}?room=${room}`);
+      await Promise.all([board, red, blue].map(({ page }, index) => page.goto(paths[index])));
+      await board.page.getByText("EN LÍNEA", { exact: true }).waitFor();
+      await board.page.getByLabel(`Conexión activa. Sala ${room}`).getByText(versionLabel, { exact: true }).waitFor();
+      await red.page.getByText("ESPERANDO PREGUNTA").waitFor();
+      await blue.page.getByText("ESPERANDO PREGUNTA").waitFor();
+      await Promise.all([versionOn(red), versionOn(blue)]);
+
+      const names = panel.page.getByPlaceholder("Nombre", { exact: true });
+      await names.nth(0).fill("Truenos");
+      await names.nth(1).fill("Cometas");
+      await panel.page.getByPlaceholder("Ptos", { exact: true }).first().fill("42");
+      await panel.page.getByRole("button", { name: /Iniciar juego/ }).click();
+      const question = "Menciona un lugar emblemático de Torreón";
+      const answer = "Cristo de las Noas";
+      const random = panel.page.getByRole("button", { name: "Pregunta Random" });
+      const category = panel.page.getByLabel("Categorías", { exact: true });
+      const search = panel.page.getByPlaceholder("Ingresa tu busqueda...");
+      const preview = panel.page.getByRole("region", { name: "Vista previa de la pregunta" }).getByRole("heading");
+      await category.selectOption("comida");
+      await random.click();
+      const previewText = await preview.textContent();
+      assert.ok(defaultBank.preguntas.some(({ texto, categoria }) => texto === previewText && categoria === "comida"));
+      await search.fill(question);
+      assert.equal(await random.isDisabled(), true);
+      await category.selectOption("");
+      await random.click();
+      assert.equal(await preview.textContent(), question);
+      await category.selectOption("cultura local");
+      await random.click();
+      assert.equal(await preview.textContent(), question);
+      await panel.page.getByRole("button", { name: "Enviar al tablero" }).click();
+
+      const clearTeam = panel.page.getByRole("button", { name: "Quitar equipo activo" });
+      const redBuzzer = red.page.getByRole("button", { name: /PRESIONA AHORA/ });
+      await redBuzzer.waitFor();
+      assert.equal(await random.isDisabled(), true);
+      await clearTeam.and(panel.page.locator(":disabled")).waitFor();
+      await redBuzzer.tap({ force: true });
+      await red.page.getByText("¡GANASTE EL TURNO!").waitFor();
+      await clearTeam.click();
+      await redBuzzer.waitFor();
+      await blue.page.getByRole("button", { name: /PRESIONA AHORA/ }).waitFor();
+      await clearTeam.and(panel.page.locator(":disabled")).waitFor();
+
+      const suddenDeath = panel.page.getByText(/^Muerte Subita:/);
+      await panel.page.getByText("Muerte Subita", { exact: true }).locator("..")
+         .getByRole("button", { name: "Activar", exact: true }).click();
+      await suddenDeath.filter({ hasText: "SI" }).waitFor();
+      await board.page.getByText("MUERTE SUBITA ACTIVADA", { exact: true }).waitFor();
+      await board.page.keyboard.press("1");
+      await red.page.getByText("¡GANASTE EL TURNO!").waitFor();
+      await clearTeam.click();
+      await redBuzzer.waitFor();
+      await blue.page.getByRole("button", { name: /PRESIONA AHORA/ }).waitFor();
+      await clearTeam.and(panel.page.locator(":disabled")).waitFor();
+      assert.match(await suddenDeath.textContent(), /SI$/);
+      await board.page.getByText(question, { exact: true }).waitFor();
+
+      const lifecycle = await board.context.newCDPSession(board.page);
+      await lifecycle.send("Page.setWebLifecycleState", { state: "frozen" });
+      await red.context.setOffline(true);
+      await red.page.getByRole("heading", { name: "Conectando tu pulsador…" }).waitFor();
+      await panel.context.setOffline(true);
+      await panel.page.getByRole("heading", { name: "Conectando el panel…" }).waitFor();
+      await blue.page.getByRole("button", { name: /PRESIONA AHORA/ }).tap({ force: true });
+      await blue.page.getByText("¡GANASTE EL TURNO!").waitFor();
+      await panel.context.setOffline(false);
+      await panel.page.getByRole("button", { name: "Cerrar Sala" }).waitFor();
+      assert.match(await panel.page.getByText(/^Equipo:/).textContent(), /Equipo:\s*2/);
+      await panel.page.locator("li").filter({ hasText: answer }).filter({ hasText: /^1\./ }).first().click();
+      await panel.page.locator("li.text-green-400").filter({ hasText: answer }).waitFor();
+      await panel.page.getByRole("button", { name: "1", exact: true }).click();
+      await panel.page.getByRole("button", { name: "2", exact: true }).waitFor();
+      await panel.page.getByRole("button", { name: "Activar Contador" }).click();
+      await panel.page.getByRole("button", { name: /Desactivar \(\d+s\)/ }).waitFor();
+
+      await red.context.setOffline(false);
+      await red.page.getByText("OTRO EQUIPO GANÓ EL TURNO").waitFor();
+      await lifecycle.send("Page.setWebLifecycleState", { state: "active" });
+      await board.page.getByText(answer, { exact: false }).waitFor();
+      await board.page.reload();
+      await board.page.getByText(answer, { exact: false }).waitFor();
+
+      // Todos los dispositivos salen. Un navegador nuevo abre cada enlace sin almacenamiento previo.
+      await Promise.all([panel, board, red, blue].map(async ({ context }) => {
+         await context.setOffline(true);
+         await context.close();
+      }));
+      const [newPanel, newBoard, newRed, newBlue] = await Promise.all([device(), device(), device(true), device(true)]);
+      await Promise.all([newPanel, newBoard, newRed, newBlue].map(({ page }, index) =>
+         page.goto([privateLink, ...paths][index])));
+      await newPanel.page.getByRole("button", { name: "Cerrar Sala" }).waitFor();
+      await newPanel.page.locator("li.text-green-400").filter({ hasText: answer }).waitFor();
+      assert.equal(await newPanel.page.getByPlaceholder("Ptos", { exact: true }).first().inputValue(), "42");
+      assert.equal(await newPanel.page.getByRole("button", { name: "1", exact: true }).isDisabled(), true);
+      assert.equal(await newPanel.page.getByRole("button", { name: "2", exact: true }).isEnabled(), true);
+      await newBoard.page.getByText(answer, { exact: false }).waitFor();
+      await newRed.page.getByText("OTRO EQUIPO GANÓ EL TURNO").waitFor();
+      await newBlue.page.getByText("¡GANASTE EL TURNO!").waitFor();
+
+      await newPanel.page.goto(origin);
+      await newPanel.page.getByRole("button", { name: `Retomar sala ${room}` }).click();
+      await newPanel.page.locator("li.text-green-400").filter({ hasText: answer }).waitFor();
+
+      const guest = await device();
+      await guest.page.goto(origin);
+      await guest.page.getByPlaceholder("XXXX").fill(room);
+      await guest.page.getByRole("button", { name: /Unirse/ }).click();
+      await guest.page.getByRole("heading", { name: "¡Estás dentro!" }).waitFor();
+      await versionOn(guest);
+      await guest.page.goto(`${origin}#/panel?room=${room}`);
+      await guest.page.getByRole("heading", { name: /Abre el enlace privado del panel/ }).waitFor();
+
+      // Tras un reinicio inesperado del proceso, las páginas abiertas vuelven a la misma ronda.
+      const port = server.port;
+      await server.stop();
+      await Promise.all([
+         newPanel.page.getByRole("heading", { name: "Conectando el panel…" }).waitFor(),
+         newBoard.page.getByRole("heading", { name: "Conectando el tablero…" }).waitFor(),
+         newBlue.page.getByRole("heading", { name: "Conectando tu pulsador…" }).waitFor()
+      ]);
+      server = await startServer(directory, { port });
+      await newPanel.page.locator("li.text-green-400").filter({ hasText: answer }).waitFor();
+      await newBoard.page.getByText(answer, { exact: false }).waitFor();
+      await newBlue.page.getByText("¡GANASTE EL TURNO!").waitFor();
+
+      await newPanel.page.getByRole("button", { name: "2", exact: true }).click();
+      await newPanel.page.getByRole("button", { name: "3", exact: true }).click();
+      await newRed.page.getByText("¡GANASTE EL TURNO!").waitFor();
+
+      const boardRoundScore = newBoard.page.getByLabel("Puntaje acumulado de la ronda");
+      const panelRoundScore = newPanel.page.getByLabel("Puntaje acumulado de la ronda");
+      const decisiveAnswer = newBoard.page.getByText("2. Plaza Mayor", { exact: true });
+      const celebration = newBoard.page.getByRole("dialog", { name: /Ronda para el equipo 1/ });
+      await newPanel.page.locator("li").filter({ hasText: /^2\. Plaza Mayor/ }).first().click();
+      await decisiveAnswer.waitFor();
+      await boardRoundScore.filter({ hasText: /^60$/ }).waitFor();
+      assert.equal(await celebration.count(), 0);
+      await decisiveAnswer.locator("..").getByText("25", { exact: true }).waitFor();
+      assert.equal(await celebration.count(), 0);
+      await celebration.getByText("60 PUNTOS DE LA RONDA", { exact: true }).waitFor();
+      assert.equal(await boardRoundScore.textContent(), "60");
+      assert.equal(await panelRoundScore.textContent(), "60");
+      assert.equal(await newPanel.page.getByPlaceholder("Ptos", { exact: true }).first().inputValue(), "102");
+      await celebration.waitFor({ state: "detached" });
+      await boardRoundScore.filter({ hasText: /^0$/ }).waitFor();
+      await panelRoundScore.filter({ hasText: /^0$/ }).waitFor();
+      assert.equal(await newPanel.page.getByPlaceholder("Ptos", { exact: true }).first().inputValue(), "102");
+
+      const bibleQuestion = defaultBank.preguntas.find(({ categoria }) => categoria === "Biblia");
+      const biblePreview = newPanel.page.getByRole("region", { name: "Vista previa de la pregunta" });
+      const bibleReferences = biblePreview.getByRole("heading", { name: "Referencias bíblicas" });
+      assert.equal(await bibleReferences.count(), 0);
+      await newPanel.page.getByLabel("Categorías", { exact: true }).selectOption("Biblia");
+      await newPanel.page.getByPlaceholder("Ingresa tu busqueda...").fill(bibleQuestion.texto);
+      await newPanel.page.getByText(bibleQuestion.texto, { exact: true }).click();
+      await bibleReferences.waitFor();
+      for (const reference of bibleQuestion.referencias) {
+         await biblePreview.getByText(reference, { exact: true }).waitFor();
+      }
+      await newPanel.page.getByRole("button", { name: "Enviar al tablero" }).click();
+      await newBoard.page.getByText(bibleQuestion.texto, { exact: true }).waitFor();
+      await newRed.page.getByText("¡PRESIONA AHORA!", { exact: true }).waitFor();
+      await newBlue.page.getByText("¡PRESIONA AHORA!", { exact: true }).waitFor();
+      for (const { page } of [newBoard, newRed, newBlue]) {
+         assert.equal(await page.getByText("Referencias bíblicas", { exact: true }).count(), 0);
+         assert.equal(await page.getByText(bibleQuestion.referencias[0], { exact: true }).count(), 0);
+      }
+
+      await newRed.context.setOffline(true);
+      await newRed.page.getByRole("heading", { name: "Conectando tu pulsador…" }).waitFor();
+      await newPanel.page.getByRole("button", { name: "Cerrar Sala" }).click();
+      await newPanel.page.getByRole("button", { name: "Sí, cerrar sala" }).click();
+      for (const { page } of [newPanel, newBoard, newBlue]) {
+         await page.getByRole("button", { name: /Crear Sala Nueva/ }).waitFor();
+      }
+      await newRed.context.setOffline(false);
+      await newRed.page.getByRole("button", { name: /Crear Sala Nueva/ }).waitFor();
+      assert.deepEqual(failures, []);
+   } finally {
+      await browser?.close();
+      await vite?.close();
+      await server?.stop();
+      await rm(directory, { recursive: true, force: true });
+   }
+});
