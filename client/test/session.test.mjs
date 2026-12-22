@@ -32,6 +32,20 @@ test("Las cuatro pantallas se recuperan de cortes, suspensión, recargas y cambi
             isMobile: mobile,
             hasTouch: mobile
          });
+         await context.addInitScript(() => {
+            window.soundsStarted = 0;
+            const createGain = AudioContext.prototype.createGain;
+            AudioContext.prototype.createGain = function () {
+               const output = createGain.call(this);
+               window.audioOutput = output;
+               return output;
+            };
+            const original = AudioBufferSourceNode.prototype.start;
+            AudioBufferSourceNode.prototype.start = function (...args) {
+               original.apply(this, args);
+               window.soundsStarted++;
+            };
+         });
          const page = await context.newPage();
          page.setDefaultTimeout(15000);
          page.on("pageerror", (err) => failures.push(err.message));
@@ -60,6 +74,56 @@ test("Las cuatro pantallas se recuperan de cortes, suspensión, recargas y cambi
       await red.page.getByText("ESPERANDO PREGUNTA").waitFor();
       await blue.page.getByText("ESPERANDO PREGUNTA").waitFor();
       await Promise.all([versionOn(red), versionOn(blue)]);
+
+      const activateAudio = ({ page }) => page.getByRole("button", { name: "Activar audio", exact: true });
+      const deactivateAudio = ({ page }) => page.getByRole("button", { name: "Desactivar audio", exact: true });
+      const soundsStarted = ({ page }) => page.evaluate(() => window.soundsStarted);
+      const waitForAudio = ({ page }, count) => page.waitForFunction((expected) => window.soundsStarted === expected, count);
+      const repeatAnswer = panel.page.getByRole("button", { name: "R/E", exact: true });
+      const volume = ({ page }) => page.getByRole("slider", { name: "Volumen" });
+      const outputVolume = ({ page }) => page.evaluate(() => Math.round(window.audioOutput.gain.value * 100));
+      assert.equal(await volume(board).inputValue(), "100");
+      await volume(board).press("Home");
+      await volume(board).press("ArrowRight");
+      assert.equal(await volume(panel).inputValue(), "100");
+      await activateAudio(board).click();
+      await waitForAudio(board, 1);
+      assert.equal(await outputVolume(board), 1);
+      await activateAudio(panel).waitFor();
+      await repeatAnswer.click();
+      await waitForAudio(board, 2);
+      assert.equal(await soundsStarted(panel), 0);
+
+      await activateAudio(panel).click();
+      await waitForAudio(panel, 1);
+      await volume(panel).press("End");
+      await volume(panel).press("ArrowLeft");
+      assert.equal(await outputVolume(panel), 99);
+      assert.equal(await outputVolume(board), 1);
+      await repeatAnswer.click();
+      await Promise.all([waitForAudio(board, 3), waitForAudio(panel, 2)]);
+
+      await deactivateAudio(board).click();
+      await repeatAnswer.click();
+      await waitForAudio(panel, 3);
+      assert.equal(await soundsStarted(board), 3);
+
+      const sameBrowserBoard = await panel.context.newPage();
+      await sameBrowserBoard.goto(paths[0]);
+      await activateAudio({ page: sameBrowserBoard }).waitFor();
+      assert.equal(await volume({ page: sameBrowserBoard }).inputValue(), "100");
+      await sameBrowserBoard.close();
+
+      await Promise.all([panel.page.reload(), board.page.reload()]);
+      await Promise.all([deactivateAudio(panel).waitFor(), activateAudio(board).waitFor()]);
+      assert.equal(await volume(board).inputValue(), "1");
+      assert.equal(await volume(panel).inputValue(), "99");
+      assert.equal(await soundsStarted(panel), 0);
+      await repeatAnswer.click();
+      await waitForAudio(panel, 1);
+      assert.equal(await outputVolume(panel), 99);
+      assert.equal(await soundsStarted(board), 0);
+      await deactivateAudio(panel).click();
 
       const names = panel.page.getByPlaceholder("Nombre", { exact: true });
       await names.nth(0).fill("Truenos");

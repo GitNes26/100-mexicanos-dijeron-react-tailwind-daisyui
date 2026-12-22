@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { useSearchParams, useNavigate } from "react-router-dom";
 import { useJuegoContext } from "../contexts/JuegoContext.jsx";
 import LoadingScreen from "../components/LoadingScreen";
+import AudioToggle from "../components/AudioToggle";
 import VersionSistema from "../components/VersionSistema";
 import icons from "../const/icons.js";
 import Swal from "sweetalert2";
@@ -244,7 +245,10 @@ export default function Panel() {
                   </span>
                   <span className="badge badge-neutral">Sala {roomCode}</span>
                </div>
-               <VersionSistema className="whitespace-nowrap text-xs leading-none text-white" />
+               <div className="flex flex-col items-center gap-1 px-1">
+                  <VersionSistema className="whitespace-nowrap text-xs leading-none text-gray-950" />
+                  <AudioToggle className="flex flex-col items-center gap-0.5" />
+               </div>
                <button onClick={handleReset} className="btn btn-soft">
                   Reset Juego
                </button>

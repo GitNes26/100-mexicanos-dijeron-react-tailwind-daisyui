@@ -1,7 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import useSound from "../hooks/useSound";
-import sounds from "../const/sounds";
 import Toast from "../utils/Toast";
 import { roomPath } from "../utils/roomPath";
 import env from "../const/env";
@@ -52,18 +51,21 @@ export function JuegoContextProvider({ children }) {
    const createdKey = useRef(null);
    const animationTimers = useRef({});
    const lastCelebrationSound = useRef(null);
-   const { load, play, stop } = useSound();
+   const {
+      enabled: audioActivo, starting: activandoAudio, volume: volumenAudio, changeVolume: cambiarVolumen,
+      toggle, play, stop, stopAll
+   } = useSound(role);
 
    const clearEffects = useCallback(() => {
       for (const timer of Object.values(animationTimers.current)) clearTimeout(timer);
       animationTimers.current = {};
       setAnimX({});
-      stop("temporizador");
-   }, [stop]);
+      stopAll();
+   }, [stopAll]);
 
-   useEffect(() => {
-      for (const name of ["aJugar", "botonazo", "correcto", "incorrecto", "RE", "triunfo", "robo", "temporizador"]) load(name, sounds[name]);
-   }, [load]);
+   async function cambiarAudio() {
+      if (await toggle() === false) Toast.Error("No se pudo reproducir el audio de prueba. Intenta activarlo de nuevo.");
+   }
 
    const sendJoin = useCallback(() => {
       if (desired.current && socketRef.current?.readyState === WebSocket.OPEN) {
@@ -264,7 +266,7 @@ export function JuegoContextProvider({ children }) {
    const celebracion = celebracionPendiente && (celebracionPendiente.desde ?? 0) <= now ? celebracionPendiente : null;
    const celebrandoRonda = celebracionPendiente?.tipo === "ronda";
    const acumuladoRonda = celebrandoRonda ? celebracionPendiente.puntos ?? 0 : snapshot?.ronda.acumulado ?? 0;
-   const celebrationSound = celebracion && role === "tablero" && membership?.code === routeCode
+   const celebrationSound = celebracion && (role === "tablero" || role === "panel") && membership?.code === routeCode
       ? `${routeCode}:${celebracion.hasta}` : null;
 
    useEffect(() => {
@@ -330,6 +332,11 @@ export function JuegoContextProvider({ children }) {
          horaServidor: now,
          showSuddenDeath,
          teamVictoria: snapshot?.teamVictoria,
+         audioActivo,
+         activandoAudio,
+         cambiarAudio,
+         volumenAudio,
+         cambiarVolumen,
          contadorActivo,
          tiempoRestante: contadorActivo ? Math.ceil((snapshot.contadorHasta - now) / 1000) : 0
       }}>

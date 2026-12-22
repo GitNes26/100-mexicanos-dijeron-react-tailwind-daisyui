@@ -7,6 +7,7 @@ import { useJuegoContext } from "../contexts/JuegoContext";
 import Celebration from "../components/Celebracion";
 import Letrero from "../components/Letrero";
 import LoadingScreen from "../components/LoadingScreen";
+import AudioToggle from "../components/AudioToggle";
 import VersionSistema from "../components/VersionSistema";
 import Instrucciones from "./Instrucciones";
 
@@ -62,13 +63,14 @@ export default function Tablero() {
 
    return (
       <>
-         <div className="fixed right-4 top-4 z-40 flex items-center gap-2 rounded-full bg-black/80 px-3 py-2 text-sm font-bold text-white shadow-lg" aria-label={`Conexión activa. Sala ${roomCode}`}>
+         <div className="fixed right-4 top-4 z-40 flex max-w-[calc(100%_-_2rem)] flex-wrap items-center gap-2 rounded-xl bg-black/80 px-3 py-2 text-sm font-bold text-white shadow-lg" aria-label={`Conexión activa. Sala ${roomCode}`}>
             <span className="h-2.5 w-2.5 rounded-full bg-green-400 shadow-[0_0_8px_rgba(74,222,128,.8)]" aria-hidden="true" />
             <span>EN LÍNEA</span><span className="text-warning">SALA {roomCode}</span>
             <VersionSistema className="whitespace-nowrap border-l border-white/30 pl-2 text-xs font-medium text-white/90" />
+            <AudioToggle className="flex max-w-full flex-wrap items-center gap-2" />
          </div>
          {!juegoIniciado && (
-            <p className="fixed left-4 top-4 z-40 rounded-full bg-black/80 px-3 py-2 text-sm font-bold text-white">
+            <p className="fixed left-4 top-4 z-40 rounded-full max-md:top-24 bg-black/80 px-3 py-2 text-sm font-bold text-white">
                Esperando que el conductor inicie el juego desde el panel
             </p>
          )}
