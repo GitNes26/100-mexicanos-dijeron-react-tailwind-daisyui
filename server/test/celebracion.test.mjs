@@ -42,6 +42,18 @@ test("Un robo fallido muestra la X antes de celebrar el equipo que conserva los 
    assert.equal(state.equipos[1].puntos, 70);
    assert.deepEqual(effect, { sounds: ["incorrecto"], error: "ind" });
    assert.deepEqual(state.celebracion, { tipo: "ronda", team: 1, puntos: 70, desde: 12200, hasta: 16750 });
+
+   const finalAnswer = { action: "setAnswer", questionIdx: 0, answerIdx: 1 };
+   const revealed = action(finalAnswer, 18000);
+   assert.deepEqual(revealed.state.ronda, { ...state.ronda, reveladas: { "0-0": 3000, "0-1": 20000 } });
+   assert.deepEqual(revealed.state.equipos, state.equipos);
+   assert.deepEqual(revealed.state.celebracion, state.celebracion);
+   assert.deepEqual(revealed.effect.sounds, []);
+   assert.equal(action(finalAnswer, 19000).state, revealed.state);
+   const lastReveal = action({ ...finalAnswer, answerIdx: 2 }, 19500).state;
+   assert.equal(lastReveal.ronda.reveladas["0-2"], 21500);
+   assert.deepEqual(lastReveal.equipos, state.equipos);
+   assert.deepEqual(lastReveal.celebracion, state.celebracion);
 });
 
 test("La victoria manual tiene celebración inmediata", () => {

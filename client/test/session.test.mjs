@@ -167,8 +167,18 @@ test("Las cuatro pantallas se recuperan de cortes, suspensión, recargas y cambi
          .getByRole("button", { name: "Activar", exact: true }).click();
       await suddenDeath.filter({ hasText: "SI" }).waitFor();
       await board.page.getByText("MUERTE SUBITA ACTIVADA", { exact: true }).waitFor();
+      await activateAudio(board).click();
+      await waitForAudio(board, 1);
       await board.page.keyboard.press("1");
       await red.page.getByText("¡GANASTE EL TURNO!").waitFor();
+      await waitForAudio(board, 2);
+      await clearTeam.click();
+      await redBuzzer.waitFor();
+
+      await panel.page.getByRole("button", { name: "ACTIVAR", exact: true }).nth(1).click();
+      await blue.page.getByText("¡GANASTE EL TURNO!").waitFor();
+      await waitForAudio(board, 3);
+      await deactivateAudio(board).click();
       await clearTeam.click();
       await redBuzzer.waitFor();
       await blue.page.getByRole("button", { name: /PRESIONA AHORA/ }).waitFor();
@@ -266,6 +276,14 @@ test("Las cuatro pantallas se recuperan de cortes, suspensión, recargas y cambi
       await boardRoundScore.filter({ hasText: /^0$/ }).waitFor();
       await panelRoundScore.filter({ hasText: /^0$/ }).waitFor();
       assert.equal(await newPanel.page.getByPlaceholder("Ptos", { exact: true }).first().inputValue(), "102");
+
+      await newPanel.page.getByText("Puedes mostrar las respuestas restantes sin sumar puntos.", { exact: true }).waitFor();
+      await newPanel.page.locator("li").filter({ hasText: /^3\. Canal de la Perla/ }).first().click();
+      const remainingAnswer = newBoard.page.getByText("3. Canal de la Perla", { exact: true });
+      await remainingAnswer.locator("..").getByText("18", { exact: true }).waitFor();
+      assert.equal(await boardRoundScore.textContent(), "0");
+      assert.deepEqual(await newPanel.page.getByPlaceholder("Ptos", { exact: true }).evaluateAll((inputs) => inputs.map((input) => input.value)), ["102", "0"]);
+      assert.equal(await celebration.count(), 0);
 
       const bibleQuestion = defaultBank.preguntas.find(({ categoria }) => categoria === "Biblia");
       const biblePreview = newPanel.page.getByRole("region", { name: "Vista previa de la pregunta" });

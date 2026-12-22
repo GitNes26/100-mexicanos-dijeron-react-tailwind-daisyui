@@ -58,6 +58,9 @@ export default function Panel() {
    const preguntaPreview =
       preview?.ronda === ronda.preguntaIdx && preview?.banco === PREGUNTAS && preview?.jugadas === ronda.jugadas ? preview.idx : ronda.preguntaIdx;
    const preguntaSeleccionada = PREGUNTAS[preguntaPreview];
+   const puedeDestapar = preguntaSeleccionada != null && preguntaPreview === ronda.preguntaIdx;
+   const hayRespuestasPendientes = puedeDestapar &&
+      preguntaSeleccionada.respuestas.some((_, index) => !ronda.reveladas[`${preguntaPreview}-${index}`]);
    const referenciasBiblicas =
       preguntaSeleccionada?.categoria === "Biblia" && Array.isArray(preguntaSeleccionada.referencias)
          ? preguntaSeleccionada.referencias.filter((referencia) => typeof referencia === "string" && referencia.trim())
@@ -134,7 +137,7 @@ export default function Panel() {
    }
 
    function destaparRespuesta(answerIdx) {
-      if (preguntaPreview !== ronda.preguntaIdx || !ronda.activa) return;
+      if (!puedeDestapar) return;
       send({ action: "setAnswer", questionIdx: preguntaPreview, answerIdx });
    }
 
@@ -308,6 +311,9 @@ export default function Panel() {
                            ))}
                         </ul>
                      </div>
+                  )}
+                  {hayRespuestasPendientes && !ronda.activa && (
+                     <p className="mb-3 text-sm font-semibold text-warning">Puedes mostrar las respuestas restantes sin sumar puntos.</p>
                   )}
                   <ul className="pl-4">
                      {preguntaPreview !== null

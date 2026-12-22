@@ -93,7 +93,9 @@ test("La sala conserva la partida con cero clientes y tras reiniciar el servidor
       assert.deepEqual(state.equipos, beforeRelease.equipos);
 
       await edit(panel, "activarMuerteSubita");
-      const beforeSuddenRelease = (await edit(panel, "activateTeam", { team: 1 })).state;
+      const activation = await edit(panel, "activateTeam", { team: 1 });
+      assert.deepEqual(activation.effect.sounds, ["botonazo"]);
+      const beforeSuddenRelease = activation.state;
       state = (await edit(panel, "clearActiveTeam", { team: 1 })).state;
       assert.equal(state.ronda.muerteSubita, true);
       assert.deepEqual(state.ronda, beforeSuddenRelease.ronda);

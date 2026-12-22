@@ -58,15 +58,17 @@ function winRound(state, team, desde) {
 function reveal(state, index, now, effect) {
    const { ronda, equipoActivo: team } = state;
    const answers = state.preguntas[ronda.preguntaIdx]?.respuestas;
-   if (!ronda.activa || !answers?.[index]) return false;
-   if (!team) {
+   if (!answers?.[index]) return false;
+   if (ronda.activa && !team) {
       effect.sounds.push("RE");
       return false;
    }
    const key = `${ronda.preguntaIdx}-${index}`;
    if (ronda.reveladas[key]) return false;
-   const points = Number(answers[index].puntos);
    ronda.reveladas[key] = now + ANSWER_POINTS_DELAY_MS;
+   if (!ronda.activa) return true;
+
+   const points = Number(answers[index].puntos);
    ronda.acumulado += points;
    state.contadorHasta = null;
    effect.sounds.push("correcto");
@@ -175,7 +177,7 @@ function applyAction(state, data, now, effect, revision) {
       case "activateTeam":
          if (!ronda.activa || state.equipoActivo || ![1, 2].includes(team)) return false;
          activate(state, team, now + 5000);
-         if (data.action === "press") effect.sounds.push("botonazo");
+         effect.sounds.push("botonazo");
          return true;
       case "clearActiveTeam":
          if (!ronda.activa || !state.equipoActivo || team !== state.equipoActivo ||
