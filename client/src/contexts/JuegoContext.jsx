@@ -265,7 +265,9 @@ export function JuegoContextProvider({ children }) {
    const celebracionPendiente = snapshot?.celebracion?.hasta > now ? snapshot.celebracion : null;
    const celebracion = celebracionPendiente && (celebracionPendiente.desde ?? 0) <= now ? celebracionPendiente : null;
    const celebrandoRonda = celebracionPendiente?.tipo === "ronda";
-   const acumuladoRonda = celebrandoRonda ? celebracionPendiente.puntos ?? 0 : snapshot?.ronda.acumulado ?? 0;
+   const ronda = snapshot?.ronda ?? emptyRound;
+   const mostrarPuntosSinAsignar = !celebrandoRonda && !ronda.activa && ronda.puntosSinAsignar != null;
+   const acumuladoRonda = celebrandoRonda ? celebracionPendiente.puntos ?? 0 : ronda.puntosSinAsignar ?? ronda.acumulado;
    const celebrationSound = celebracion && (role === "tablero" || role === "panel") && membership?.code === routeCode
       ? `${routeCode}:${celebracion.hasta}` : null;
 
@@ -319,7 +321,7 @@ export function JuegoContextProvider({ children }) {
          unirseaSala: (code) => join(code.toUpperCase(), "lobby", null),
          send,
          equipos: snapshot?.equipos ?? { 1: emptyTeam, 2: emptyTeam },
-         ronda: snapshot?.ronda ?? emptyRound,
+         ronda,
          preguntasEnviadas: snapshot?.preguntasEnviadas ?? [],
          juegoIniciado: snapshot?.juegoIniciado ?? false,
          instruccionesVisibles: snapshot?.instruccionesVisibles ?? false,
@@ -329,6 +331,7 @@ export function JuegoContextProvider({ children }) {
          celebracion,
          celebrandoRonda,
          acumuladoRonda,
+         mostrarPuntosSinAsignar,
          horaServidor: now,
          showSuddenDeath,
          teamVictoria: snapshot?.teamVictoria,

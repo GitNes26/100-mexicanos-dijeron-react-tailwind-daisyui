@@ -277,15 +277,29 @@ test("Las cuatro pantallas se recuperan de cortes, suspensión, recargas y cambi
       await panelRoundScore.filter({ hasText: /^0$/ }).waitFor();
       assert.equal(await newPanel.page.getByPlaceholder("Ptos", { exact: true }).first().inputValue(), "102");
 
-      await newPanel.page.getByText("Puedes mostrar las respuestas restantes sin sumar puntos.", { exact: true }).waitFor();
+      await newPanel.page.getByText("Las respuestas pendientes suman al tablero. Sus puntos quedan sin asignar.", { exact: true }).waitFor();
       await activateAudio(newBoard).click();
       await waitForAudio(newBoard, 1);
-      await newPanel.page.locator("li").filter({ hasText: /^3\. Canal de la Perla/ }).first().click();
-      const remainingAnswer = newBoard.page.getByText("3. Canal de la Perla", { exact: true });
-      await remainingAnswer.locator("..").getByText("18", { exact: true }).waitFor();
-      await waitForAudio(newBoard, 2);
+      const unassignedBoardScore = newBoard.page.getByLabel("Puntos sin asignar", { exact: true });
+      const unassignedPanelScore = newPanel.page.getByLabel("Puntos sin asignar", { exact: true });
+      for (const [index, answer, points, total] of [
+         [3, "Canal de la Perla", 18, 18],
+         [4, "Bosque Venustiano Carranza", 13, 31],
+         [5, "Teatro Isauro Martínez", 9, 40]
+      ]) {
+         const answerLabel = `${index}. ${answer}`;
+         await newPanel.page.getByRole("region", { name: "Vista previa de la pregunta" })
+            .locator("li").filter({ hasText: answerLabel }).click();
+         await waitForAudio(newBoard, index - 1);
+         const visibleAnswer = newBoard.page.getByText(answerLabel, { exact: true });
+         await visibleAnswer.locator("..").getByText(String(points), { exact: true }).waitFor();
+         assert.equal(await unassignedBoardScore.textContent(), String(total));
+         assert.equal(await unassignedPanelScore.textContent(), String(total));
+      }
       await deactivateAudio(newBoard).click();
-      assert.equal(await boardRoundScore.textContent(), "0");
+      await newBoard.page.reload();
+      await unassignedBoardScore.waitFor();
+      assert.equal(await unassignedBoardScore.textContent(), "40");
       assert.deepEqual(await newPanel.page.getByPlaceholder("Ptos", { exact: true }).evaluateAll((inputs) => inputs.map((input) => input.value)), ["102", "0"]);
       assert.equal(await celebration.count(), 0);
 
@@ -302,6 +316,7 @@ test("Las cuatro pantallas se recuperan de cortes, suspensión, recargas y cambi
       }
       await newPanel.page.getByRole("button", { name: "Enviar al tablero" }).click();
       await newBoard.page.getByText(bibleQuestion.texto, { exact: true }).waitFor();
+      assert.equal(await boardRoundScore.textContent(), "0");
       await newRed.page.getByText("¡PRESIONA AHORA!", { exact: true }).waitFor();
       await newBlue.page.getByText("¡PRESIONA AHORA!", { exact: true }).waitFor();
       for (const { page } of [newBoard, newRed, newBlue]) {

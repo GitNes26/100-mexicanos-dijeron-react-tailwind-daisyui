@@ -50,7 +50,8 @@ export default function Panel() {
       juegoIniciado,
       instruccionesVisibles,
       celebrandoRonda,
-      acumuladoRonda
+      acumuladoRonda,
+      mostrarPuntosSinAsignar
    } = useJuegoContext();
 
    const [search, setSearch] = useState("");
@@ -313,7 +314,7 @@ export default function Panel() {
                      </div>
                   )}
                   {hayRespuestasPendientes && !ronda.activa && (
-                     <p className="mb-3 text-sm font-semibold text-warning">Puedes mostrar las respuestas restantes sin sumar puntos.</p>
+                     <p className="mb-3 text-sm font-semibold text-warning">Las respuestas pendientes suman al tablero. Sus puntos quedan sin asignar.</p>
                   )}
                   <ul className="pl-4">
                      {preguntaPreview !== null
@@ -448,8 +449,8 @@ export default function Panel() {
                      </div>
                      {/* PUNTOS ACUMULADOS */}
                      <div className="flex-grow flex justify-center items-center card card-body gap-2 bg-black text-success font-black">
-                        Puntaje{" "}
-                        <output aria-label="Puntaje acumulado de la ronda" className="text-5xl">
+                        <span>{mostrarPuntosSinAsignar ? "Puntos sin asignar" : "Puntaje"}</span>
+                        <output aria-label={mostrarPuntosSinAsignar ? "Puntos sin asignar" : "Puntaje acumulado de la ronda"} className="text-5xl">
                            {acumuladoRonda}
                         </output>
                      </div>

@@ -9,7 +9,7 @@ const ROUND_CELEBRATION_DURATION_MS = 4550;
 const otherTeam = (team) => team === 1 ? 2 : 1;
 const blankTeam = () => ({ nombre: "", puntos: 0, errores: 0, esperandoError: false });
 const blankRound = (jugadas = 0) => ({
-   id: null, activa: false, preguntaIdx: null, acumulado: 0, jugadas, reveladas: {}, enRobo: false, unoVsUno: false, muerteSubita: false
+   id: null, activa: false, preguntaIdx: null, acumulado: 0, puntosSinAsignar: null, jugadas, reveladas: {}, enRobo: false, unoVsUno: false, muerteSubita: false
 });
 
 export function initialState(preguntas = defaultBank.preguntas, banco = { id: defaultBank.id, nombre: defaultBank.nombre }) {
@@ -67,9 +67,12 @@ function reveal(state, index, now, effect) {
    if (ronda.reveladas[key]) return false;
    ronda.reveladas[key] = now + ANSWER_POINTS_DELAY_MS;
    effect.sounds.push("correcto");
-   if (!ronda.activa) return true;
 
    const points = Number(answers[index].puntos);
+   if (!ronda.activa) {
+      ronda.puntosSinAsignar = (ronda.puntosSinAsignar ?? 0) + points;
+      return true;
+   }
    ronda.acumulado += points;
    state.contadorHasta = null;
 

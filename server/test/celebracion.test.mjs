@@ -45,17 +45,23 @@ test("Un robo fallido muestra la X antes de celebrar el equipo que conserva los 
 
    const finalAnswer = { action: "setAnswer", questionIdx: 0, answerIdx: 1 };
    const revealed = action(finalAnswer, 18000);
-   assert.deepEqual(revealed.state.ronda, { ...state.ronda, reveladas: { "0-0": 3000, "0-1": 20000 } });
+   assert.deepEqual(revealed.state.ronda, { ...state.ronda, puntosSinAsignar: 20, reveladas: { "0-0": 3000, "0-1": 20000 } });
    assert.deepEqual(revealed.state.equipos, state.equipos);
    assert.deepEqual(revealed.state.celebracion, state.celebracion);
    assert.deepEqual(revealed.effect.sounds, ["correcto"]);
    const duplicate = action(finalAnswer, 19000);
    assert.equal(duplicate.state, revealed.state);
    assert.deepEqual(duplicate.effect.sounds, []);
-   const lastReveal = action({ ...finalAnswer, answerIdx: 2 }, 19500).state;
+   const { state: lastReveal, effect: lastEffect } = action({ ...finalAnswer, answerIdx: 2 }, 19500);
    assert.equal(lastReveal.ronda.reveladas["0-2"], 21500);
+   assert.equal(lastReveal.ronda.puntosSinAsignar, 30);
+   assert.equal(lastReveal.ronda.acumulado, 0);
+   assert.deepEqual(lastEffect.sounds, ["correcto"]);
    assert.deepEqual(lastReveal.equipos, state.equipos);
    assert.deepEqual(lastReveal.celebracion, state.celebracion);
+   const nextRound = action({ action: "setQuestion", questionIdx: 1 }, 20000).state;
+   assert.equal(nextRound.ronda.puntosSinAsignar, null);
+   assert.deepEqual(nextRound.equipos[1].puntos, 70);
 });
 
 test("La victoria manual tiene celebración inmediata", () => {

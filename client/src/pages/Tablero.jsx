@@ -29,6 +29,7 @@ export default function Tablero() {
       animX,
       celebracion,
       acumuladoRonda,
+      mostrarPuntosSinAsignar,
       horaServidor,
       showSuddenDeath,
       contadorActivo,
@@ -96,7 +97,8 @@ export default function Tablero() {
          <div className="tablero h-screen max-h-screen flex flex-col items-center w-full py-5 z-20">
             <div className="flex items-center justify-between w-4/12 p-8 pb-0 bg-warning border-8 border-warning-content border-b-warning rounded-t-full z-10">
                <div className="text-center bg-black rounded-2xl w-full p-3 rounded-t-full">
-                  <output aria-label="Puntaje acumulado de la ronda" className="block text-success font-extrabold text-9xl">{acumuladoRonda}</output>
+                  {mostrarPuntosSinAsignar && <p className="text-sm font-bold text-warning sm:text-lg">Puntos sin asignar</p>}
+                  <output aria-label={mostrarPuntosSinAsignar ? "Puntos sin asignar" : "Puntaje acumulado de la ronda"} className="block text-success font-extrabold text-9xl">{acumuladoRonda}</output>
                </div>
             </div>
 
