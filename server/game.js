@@ -66,12 +66,12 @@ function reveal(state, index, now, effect) {
    const key = `${ronda.preguntaIdx}-${index}`;
    if (ronda.reveladas[key]) return false;
    ronda.reveladas[key] = now + ANSWER_POINTS_DELAY_MS;
+   effect.sounds.push("correcto");
    if (!ronda.activa) return true;
 
    const points = Number(answers[index].puntos);
    ronda.acumulado += points;
    state.contadorHasta = null;
-   effect.sounds.push("correcto");
 
    if (Object.keys(ronda.reveladas).length === answers.length) {
       winRound(state, team, now + ROUND_CELEBRATION_DELAY_MS);

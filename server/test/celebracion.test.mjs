@@ -48,8 +48,10 @@ test("Un robo fallido muestra la X antes de celebrar el equipo que conserva los 
    assert.deepEqual(revealed.state.ronda, { ...state.ronda, reveladas: { "0-0": 3000, "0-1": 20000 } });
    assert.deepEqual(revealed.state.equipos, state.equipos);
    assert.deepEqual(revealed.state.celebracion, state.celebracion);
-   assert.deepEqual(revealed.effect.sounds, []);
-   assert.equal(action(finalAnswer, 19000).state, revealed.state);
+   assert.deepEqual(revealed.effect.sounds, ["correcto"]);
+   const duplicate = action(finalAnswer, 19000);
+   assert.equal(duplicate.state, revealed.state);
+   assert.deepEqual(duplicate.effect.sounds, []);
    const lastReveal = action({ ...finalAnswer, answerIdx: 2 }, 19500).state;
    assert.equal(lastReveal.ronda.reveladas["0-2"], 21500);
    assert.deepEqual(lastReveal.equipos, state.equipos);

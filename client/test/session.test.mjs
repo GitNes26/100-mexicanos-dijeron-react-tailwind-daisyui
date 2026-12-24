@@ -278,9 +278,13 @@ test("Las cuatro pantallas se recuperan de cortes, suspensión, recargas y cambi
       assert.equal(await newPanel.page.getByPlaceholder("Ptos", { exact: true }).first().inputValue(), "102");
 
       await newPanel.page.getByText("Puedes mostrar las respuestas restantes sin sumar puntos.", { exact: true }).waitFor();
+      await activateAudio(newBoard).click();
+      await waitForAudio(newBoard, 1);
       await newPanel.page.locator("li").filter({ hasText: /^3\. Canal de la Perla/ }).first().click();
       const remainingAnswer = newBoard.page.getByText("3. Canal de la Perla", { exact: true });
       await remainingAnswer.locator("..").getByText("18", { exact: true }).waitFor();
+      await waitForAudio(newBoard, 2);
+      await deactivateAudio(newBoard).click();
       assert.equal(await boardRoundScore.textContent(), "0");
       assert.deepEqual(await newPanel.page.getByPlaceholder("Ptos", { exact: true }).evaluateAll((inputs) => inputs.map((input) => input.value)), ["102", "0"]);
       assert.equal(await celebration.count(), 0);
